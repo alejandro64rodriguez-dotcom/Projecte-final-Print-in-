@@ -1,14 +1,20 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Mocked } from 'vitest';
 import { LoginUseCase } from './login.use-case.js';
 import type { LoginInput } from './login.use-case.js';
 import type { LoginPort, LoginResult } from '../ports/auth-provider.port.js';
 import type { ProfileRepositoryPort, UserProfile } from '../ports/profile-repository.port.js';
+import type { LoginSecurityRepositoryPort } from '../ports/login-security-repository.port.js';
+import type { LoginSecurity } from '../../domain/entities/login-security.entity.js';
 import { AuthDomainError } from '../../domain/errors/auth-domain.error.js';
 
 describe('LoginUseCase', () => {
   let useCase: LoginUseCase;
-  let authProvider: LoginPort;
-  let profileRepository: ProfileRepositoryPort;
+  let authProvider: Mocked<LoginPort>;
+  let profileRepository: Mocked<ProfileRepositoryPort>;
+  let loginSecurityRepository: Mocked<LoginSecurityRepositoryPort>;
+
+  const now = new Date('2026-12-14T10:00:00.000Z');
 
   const validInput: LoginInput = {
     email: 'user@example.com',
@@ -33,193 +39,495 @@ describe('LoginUseCase', () => {
     role: 'user',
   };
 
+  const availableSecurity: LoginSecurity = {
+    userId: 'user-123',
+    failedAttempts: 0,
+    firstFailedAt: null,
+    lockedUntil: null,
+  };
+
+  const lockedSecurity: LoginSecurity = {
+    userId: 'user-123',
+    failedAttempts: 5,
+    firstFailedAt: new Date('2026-12-14T09:55:00.000Z'),
+    lockedUntil: new Date('2026-12-14T10:10:00.000Z'),
+  };
+
   beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+
     authProvider = {
-      login: vi.fn().mockResolvedValue(loginResult),
+      login: vi.fn<LoginPort['login']>()
+        .mockResolvedValue(loginResult),
     };
 
     profileRepository = {
-      findById: vi.fn().mockResolvedValue(profile),
+      findById: vi.fn<ProfileRepositoryPort['findById']>()
+        .mockResolvedValue(profile),
     };
 
-    useCase = new LoginUseCase(authProvider, profileRepository);
-  });
+    loginSecurityRepository = {
+      findByEmail: vi.fn<LoginSecurityRepositoryPort['findByEmail']>()
+        .mockResolvedValue(availableSecurity),
 
-  it('should log in a user with valid credentials', async () => {
-    const result = await useCase.execute(validInput);
+      registerFailedAttempt:
+        vi.fn<LoginSecurityRepositoryPort['registerFailedAttempt']>()
+          .mockResolvedValue({
+            security: {
+              ...availableSecurity,
+              failedAttempts: 1,
+              firstFailedAt: now,
+            },
+            newlyLocked: false,
+          }),
 
-    expect(result).toEqual({
-      user: {
-        id: loginResult.userId,
-        email: loginResult.email,
-        firstName: profile.firstName,
-        lastName: profile.lastName,
-        role: profile.role,
-        emailVerified: true,
-      },
-      session: loginResult.session,
-    });
+      reset: vi.fn<LoginSecurityRepositoryPort['reset']>()
+        .mockResolvedValue(undefined),
+    };
 
-    expect(authProvider.login).toHaveBeenCalledExactlyOnceWith(
-      validInput,
+    useCase = new LoginUseCase(
+      authProvider,
+      profileRepository,
+      loginSecurityRepository,
     );
   });
 
-  it('should normalize the email before login', async () => {
-    await useCase.execute({
-      ...validInput,
-      email: '  USER@EXAMPLE.COM  ',
-    });
-
-    expect(authProvider.login).toHaveBeenCalledWith({
-      email: 'user@example.com',
-      password: validInput.password,
-    });
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
-  it('should reject an invalid email', async () => {
-    await expect(
-      useCase.execute({
+  describe('authentication', () => {
+    it('should log in a user with valid credentials', async () => {
+      const result = await useCase.execute(validInput);
+
+      expect(result).toEqual({
+        user: {
+          id: loginResult.userId,
+          email: loginResult.email,
+          firstName: profile.firstName,
+          lastName: profile.lastName,
+          role: profile.role,
+          emailVerified: true,
+        },
+        session: loginResult.session,
+      });
+
+      expect(authProvider.login).toHaveBeenCalledExactlyOnceWith(
+        validInput,
+      );
+    });
+
+    it('should normalize the email before login', async () => {
+      await useCase.execute({
         ...validInput,
-        email: 'invalid-email',
-      }),
-    ).rejects.toMatchObject({
-      code: 'INVALID_EMAIL',
+        email: '  USER@EXAMPLE.COM  ',
+      });
+
+      expect(authProvider.login).toHaveBeenCalledWith({
+        email: 'user@example.com',
+        password: validInput.password,
+      });
+
+      expect(loginSecurityRepository.findByEmail).toHaveBeenCalledWith(
+        'user@example.com',
+      );
     });
 
-    expect(authProvider.login).not.toHaveBeenCalled();
-    expect(profileRepository.findById).not.toHaveBeenCalled();
-  });
+    it('should reject an invalid email', async () => {
+      await expect(
+        useCase.execute({
+          ...validInput,
+          email: 'invalid-email',
+        }),
+      ).rejects.toMatchObject({
+        code: 'INVALID_EMAIL',
+      });
 
-  it('should reject an empty password', async () => {
-    await expect(
-      useCase.execute({
+      expect(authProvider.login).not.toHaveBeenCalled();
+      expect(profileRepository.findById).not.toHaveBeenCalled();
+      expect(loginSecurityRepository.findByEmail).not.toHaveBeenCalled();
+    });
+
+    it('should reject an empty password', async () => {
+      await expect(
+        useCase.execute({
+          ...validInput,
+          password: '',
+        }),
+      ).rejects.toMatchObject({
+        code: 'PASSWORD_REQUIRED',
+      });
+
+      expect(authProvider.login).not.toHaveBeenCalled();
+      expect(profileRepository.findById).not.toHaveBeenCalled();
+      expect(loginSecurityRepository.findByEmail).not.toHaveBeenCalled();
+    });
+
+    it('should not enforce password creation rules during login', async () => {
+      await useCase.execute({
         ...validInput,
-        password: '',
-      }),
-    ).rejects.toMatchObject({
-      code: 'PASSWORD_REQUIRED',
+        password: 'old-password',
+      });
+
+      expect(authProvider.login).toHaveBeenCalledWith({
+        email: validInput.email,
+        password: 'old-password',
+      });
     });
 
-    expect(authProvider.login).not.toHaveBeenCalled();
-    expect(profileRepository.findById).not.toHaveBeenCalled();
+    it('should preserve the original password', async () => {
+      const password = '  PrintinPassword2026  ';
+
+      await useCase.execute({
+        ...validInput,
+        password,
+      });
+
+      expect(authProvider.login).toHaveBeenCalledWith({
+        email: validInput.email,
+        password,
+      });
+    });
+
+    it('should reject invalid credentials', async () => {
+      authProvider.login.mockRejectedValueOnce(
+        new AuthDomainError('INVALID_CREDENTIALS'),
+      );
+
+      await expect(
+        useCase.execute(validInput),
+      ).rejects.toMatchObject({
+        code: 'INVALID_CREDENTIALS',
+      });
+
+      expect(profileRepository.findById).not.toHaveBeenCalled();
+    });
+
+    it('should reject an unverified email', async () => {
+      authProvider.login.mockResolvedValueOnce({
+        ...loginResult,
+        emailVerified: false,
+      });
+
+      await expect(
+        useCase.execute(validInput),
+      ).rejects.toMatchObject({
+        code: 'EMAIL_NOT_VERIFIED',
+      });
+
+      expect(profileRepository.findById).not.toHaveBeenCalled();
+      expect(loginSecurityRepository.reset).not.toHaveBeenCalled();
+    });
+
+    it('should retrieve the profile using the user ID and access token', async () => {
+      await useCase.execute(validInput);
+
+      expect(
+        profileRepository.findById,
+      ).toHaveBeenCalledExactlyOnceWith(
+        loginResult.userId,
+        loginResult.session.accessToken,
+      );
+    });
+
+    it('should reject a missing profile', async () => {
+      profileRepository.findById.mockResolvedValueOnce(null);
+
+      await expect(
+        useCase.execute(validInput),
+      ).rejects.toMatchObject({
+        code: 'PROFILE_NOT_FOUND',
+      });
+
+      expect(loginSecurityRepository.reset).not.toHaveBeenCalled();
+    });
+
+    it('should reject a profile belonging to another user', async () => {
+      profileRepository.findById.mockResolvedValueOnce({
+        ...profile,
+        id: 'another-user',
+      });
+
+      await expect(
+        useCase.execute(validInput),
+      ).rejects.toMatchObject({
+        code: 'PROFILE_NOT_FOUND',
+      });
+
+      expect(loginSecurityRepository.reset).not.toHaveBeenCalled();
+    });
+
+    it('should retrieve the administrator role from the profile', async () => {
+      profileRepository.findById.mockResolvedValueOnce({
+        ...profile,
+        role: 'admin',
+      });
+
+      const result = await useCase.execute(validInput);
+
+      expect(result.user.role).toBe('admin');
+    });
+
+    it('should propagate authentication provider errors', async () => {
+      const error = new Error('Authentication provider unavailable');
+
+      authProvider.login.mockRejectedValueOnce(error);
+
+      await expect(useCase.execute(validInput)).rejects.toBe(error);
+
+      expect(profileRepository.findById).not.toHaveBeenCalled();
+
+      expect(
+        loginSecurityRepository.registerFailedAttempt,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('should propagate profile repository errors', async () => {
+      const error = new Error('Profile repository unavailable');
+
+      profileRepository.findById.mockRejectedValueOnce(error);
+
+      await expect(useCase.execute(validInput)).rejects.toBe(error);
+
+      expect(loginSecurityRepository.reset).not.toHaveBeenCalled();
+    });
   });
 
-  it('should not enforce password creation rules during login', async () => {
-    await useCase.execute({
-      ...validInput,
-      password: 'old-password',
+  describe('account lockout', () => {
+    it('should check the security state before authentication', async () => {
+      await useCase.execute(validInput);
+
+      expect(
+        loginSecurityRepository.findByEmail,
+      ).toHaveBeenCalledExactlyOnceWith(validInput.email);
+
+      expect(
+        loginSecurityRepository.findByEmail,
+      ).toHaveBeenCalledBefore(authProvider.login);
     });
 
-    expect(authProvider.login).toHaveBeenCalledWith({
-      email: validInput.email,
-      password: 'old-password',
-    });
-  });
+    it('should reject a locked account before authentication', async () => {
+      loginSecurityRepository.findByEmail
+        .mockResolvedValueOnce(lockedSecurity);
 
-  it('should preserve the original password', async () => {
-    const password = '  PrintinPassword2026  ';
+      await expect(
+        useCase.execute(validInput),
+      ).rejects.toMatchObject({
+        code: 'ACCOUNT_LOCKED',
+      });
 
-    await useCase.execute({
-      ...validInput,
-      password,
-    });
-
-    expect(authProvider.login).toHaveBeenCalledWith({
-      email: validInput.email,
-      password,
-    });
-  });
-
-  it('should reject invalid credentials', async () => {
-    vi.mocked(authProvider.login).mockRejectedValueOnce(
-      new AuthDomainError('INVALID_CREDENTIALS'),
-    );
-
-    await expect(
-      useCase.execute(validInput),
-    ).rejects.toMatchObject({
-      code: 'INVALID_CREDENTIALS',
+      expect(authProvider.login).not.toHaveBeenCalled();
+      expect(profileRepository.findById).not.toHaveBeenCalled();
     });
 
-    expect(profileRepository.findById).not.toHaveBeenCalled();
-  });
+    it('should not register additional attempts during an active lock', async () => {
+      loginSecurityRepository.findByEmail
+        .mockResolvedValueOnce(lockedSecurity);
 
-  it('should reject an unverified email', async () => {
-    vi.mocked(authProvider.login).mockResolvedValueOnce({
-      ...loginResult,
-      emailVerified: false,
+      await expect(
+        useCase.execute(validInput),
+      ).rejects.toMatchObject({
+        code: 'ACCOUNT_LOCKED',
+      });
+
+      expect(
+        loginSecurityRepository.registerFailedAttempt,
+      ).not.toHaveBeenCalled();
+
+      expect(loginSecurityRepository.reset).not.toHaveBeenCalled();
     });
 
-    await expect(
-      useCase.execute(validInput),
-    ).rejects.toMatchObject({
-      code: 'EMAIL_NOT_VERIFIED',
+    it('should allow authentication after the lock expires', async () => {
+      vi.setSystemTime(new Date('2026-12-14T10:11:00.000Z'));
+
+      loginSecurityRepository.findByEmail
+        .mockResolvedValueOnce(lockedSecurity);
+
+      await useCase.execute(validInput);
+
+      expect(authProvider.login).toHaveBeenCalledOnce();
     });
 
-    expect(profileRepository.findById).not.toHaveBeenCalled();
-  });
+    it('should allow authentication at the exact lock expiration time', async () => {
+      vi.setSystemTime(new Date('2026-12-14T10:10:00.000Z'));
 
-  it('should retrieve the profile using the user ID and access token', async () => {
-    await useCase.execute(validInput);
+      loginSecurityRepository.findByEmail
+        .mockResolvedValueOnce(lockedSecurity);
 
-    expect(
-      profileRepository.findById,
-    ).toHaveBeenCalledExactlyOnceWith(
-      loginResult.userId,
-      loginResult.session.accessToken,
-    );
-  });
+      await useCase.execute(validInput);
 
-  it('should reject a missing profile', async () => {
-    vi.mocked(profileRepository.findById).mockResolvedValueOnce(null);
-
-    await expect(
-      useCase.execute(validInput),
-    ).rejects.toMatchObject({
-      code: 'PROFILE_NOT_FOUND',
-    });
-  });
-
-  it('should reject a profile belonging to another user', async () => {
-    vi.mocked(profileRepository.findById).mockResolvedValueOnce({
-      ...profile,
-      id: 'another-user',
+      expect(authProvider.login).toHaveBeenCalledOnce();
     });
 
-    await expect(
-      useCase.execute(validInput),
-    ).rejects.toMatchObject({
-      code: 'PROFILE_NOT_FOUND',
-    });
-  });
+    it('should allow authentication when no security record exists', async () => {
+      loginSecurityRepository.findByEmail.mockResolvedValueOnce(null);
 
-  it('should retrieve the administrator role from the profile', async () => {
-    vi.mocked(profileRepository.findById).mockResolvedValueOnce({
-      ...profile,
-      role: 'admin',
+      await useCase.execute(validInput);
+
+      expect(authProvider.login).toHaveBeenCalledOnce();
     });
 
-    const result = await useCase.execute(validInput);
+    it('should register an attempt when credentials are invalid', async () => {
+      authProvider.login.mockRejectedValueOnce(
+        new AuthDomainError('INVALID_CREDENTIALS'),
+      );
 
-    expect(result.user.role).toBe('admin');
-  });
+      await expect(
+        useCase.execute(validInput),
+      ).rejects.toMatchObject({
+        code: 'INVALID_CREDENTIALS',
+      });
 
-  it('should propagate authentication provider errors', async () => {
-    const error = new Error('Authentication provider unavailable');
+      expect(
+        loginSecurityRepository.registerFailedAttempt,
+      ).toHaveBeenCalledExactlyOnceWith(validInput.email, now);
 
-    vi.mocked(authProvider.login).mockRejectedValueOnce(error);
+      expect(loginSecurityRepository.reset).not.toHaveBeenCalled();
+    });
 
-    await expect(useCase.execute(validInput)).rejects.toBe(error);
+    it('should register failed attempts using the normalized email', async () => {
+      authProvider.login.mockRejectedValueOnce(
+        new AuthDomainError('INVALID_CREDENTIALS'),
+      );
 
-    expect(profileRepository.findById).not.toHaveBeenCalled();
-  });
+      await expect(
+        useCase.execute({
+          ...validInput,
+          email: '  USER@EXAMPLE.COM  ',
+        }),
+      ).rejects.toMatchObject({
+        code: 'INVALID_CREDENTIALS',
+      });
 
-  it('should propagate profile repository errors', async () => {
-    const error = new Error('Profile repository unavailable');
+      expect(
+        loginSecurityRepository.registerFailedAttempt,
+      ).toHaveBeenCalledWith('user@example.com', now);
+    });
 
-    vi.mocked(profileRepository.findById).mockRejectedValueOnce(error);
+    it('should reject authentication when a failed attempt triggers a lock', async () => {
+      authProvider.login.mockRejectedValueOnce(
+        new AuthDomainError('INVALID_CREDENTIALS'),
+      );
 
-    await expect(useCase.execute(validInput)).rejects.toBe(error);
+      loginSecurityRepository.registerFailedAttempt
+        .mockResolvedValueOnce({
+          security: lockedSecurity,
+          newlyLocked: true,
+        });
+
+      await expect(
+        useCase.execute(validInput),
+      ).rejects.toMatchObject({
+        code: 'ACCOUNT_LOCKED',
+      });
+
+      expect(profileRepository.findById).not.toHaveBeenCalled();
+      expect(loginSecurityRepository.reset).not.toHaveBeenCalled();
+    });
+
+    it('should reject authentication when another request has locked the account', async () => {
+      authProvider.login.mockRejectedValueOnce(
+        new AuthDomainError('INVALID_CREDENTIALS'),
+      );
+
+      loginSecurityRepository.registerFailedAttempt
+        .mockResolvedValueOnce({
+          security: lockedSecurity,
+          newlyLocked: false,
+        });
+
+      await expect(
+        useCase.execute(validInput),
+      ).rejects.toMatchObject({
+        code: 'ACCOUNT_LOCKED',
+      });
+    });
+
+    it('should preserve the invalid credentials error for an unknown account', async () => {
+      loginSecurityRepository.findByEmail.mockResolvedValueOnce(null);
+
+      loginSecurityRepository.registerFailedAttempt
+        .mockResolvedValueOnce(null);
+
+      authProvider.login.mockRejectedValueOnce(
+        new AuthDomainError('INVALID_CREDENTIALS'),
+      );
+
+      await expect(
+        useCase.execute(validInput),
+      ).rejects.toMatchObject({
+        code: 'INVALID_CREDENTIALS',
+      });
+    });
+
+    it('should not register failed attempts for other domain errors', async () => {
+      authProvider.login.mockRejectedValueOnce(
+        new AuthDomainError('EMAIL_NOT_VERIFIED'),
+      );
+
+      await expect(
+        useCase.execute(validInput),
+      ).rejects.toMatchObject({
+        code: 'EMAIL_NOT_VERIFIED',
+      });
+
+      expect(
+        loginSecurityRepository.registerFailedAttempt,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('should reset security after successful authentication', async () => {
+      await useCase.execute(validInput);
+
+      expect(
+        loginSecurityRepository.reset,
+      ).toHaveBeenCalledExactlyOnceWith(loginResult.userId);
+
+      expect(
+        loginSecurityRepository.registerFailedAttempt,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('should reset security after validating the profile', async () => {
+      await useCase.execute(validInput);
+
+      expect(
+        profileRepository.findById,
+      ).toHaveBeenCalledBefore(loginSecurityRepository.reset);
+    });
+
+    it('should propagate security lookup errors', async () => {
+      const error = new Error('Security repository unavailable');
+
+      loginSecurityRepository.findByEmail.mockRejectedValueOnce(error);
+
+      await expect(useCase.execute(validInput)).rejects.toBe(error);
+
+      expect(authProvider.login).not.toHaveBeenCalled();
+    });
+
+    it('should propagate failed attempt registration errors', async () => {
+      const error = new Error('Failed to register attempt');
+
+      authProvider.login.mockRejectedValueOnce(
+        new AuthDomainError('INVALID_CREDENTIALS'),
+      );
+
+      loginSecurityRepository.registerFailedAttempt
+        .mockRejectedValueOnce(error);
+
+      await expect(useCase.execute(validInput)).rejects.toBe(error);
+
+      expect(loginSecurityRepository.reset).not.toHaveBeenCalled();
+    });
+
+    it('should propagate security reset errors', async () => {
+      const error = new Error('Failed to reset security state');
+
+      loginSecurityRepository.reset.mockRejectedValueOnce(error);
+
+      await expect(useCase.execute(validInput)).rejects.toBe(error);
+    });
   });
 });

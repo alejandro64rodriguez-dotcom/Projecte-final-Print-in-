@@ -24,6 +24,10 @@ describe('SupabaseService', () => {
   beforeEach(() => {
     vi.resetAllMocks();
 
+    vi.mocked(createClient).mockImplementation(
+      () => ({}) as ReturnType<typeof createClient>,
+      );
+
     config = new ConfigService({
       SUPABASE_URL: url,
       SUPABASE_PUBLISHABLE_KEY: publishableKey,
@@ -83,6 +87,58 @@ describe('SupabaseService', () => {
     expect(await options?.accessToken?.()).toBe(accessToken);
   });
 
+  it('should create an authenticated auth client with the provided access token', () => {
+    const accessToken = 'test-access-token';
+
+    service.createAuthenticatedAuthClient(accessToken);
+
+    expect(createClient).toHaveBeenCalledWith(
+      url,
+      publishableKey,
+      {
+        auth: statelessAuth,
+        global: {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+          },
+        },
+      },
+    );
+  });
+
+  it('should isolate authorization headers between authenticated auth clients', () => {
+    service.createAuthenticatedAuthClient('first-token');
+    service.createAuthenticatedAuthClient('second-token');
+
+    expect(createClient).toHaveBeenNthCalledWith(
+      1,
+      url,
+      publishableKey,
+      {
+        auth: statelessAuth,
+        global: {
+          headers: {
+            Authorization: 'Bearer first-token',
+          },
+        },
+      },
+    );
+
+    expect(createClient).toHaveBeenNthCalledWith(
+      2,
+      url,
+      publishableKey,
+      {
+        auth: statelessAuth,
+        global: {
+          headers: {
+            Authorization: 'Bearer second-token',
+          },
+        },
+      },
+    );
+  });
+
   it('should create an administrative client', () => {
     service.createAdminClient();
 
@@ -98,11 +154,13 @@ describe('SupabaseService', () => {
   it.each([
     'createAuthClient',
     'createUserClient',
+    'createAuthenticatedAuthClient',
     'createAdminClient',
   ] as const)('should create independent clients with %s', (method) => {
     const first = service[method]('first-token');
     const second = service[method]('second-token');
 
     expect(createClient).toHaveBeenCalledTimes(2);
+    expect(first).not.toBe(second);
   });
 });

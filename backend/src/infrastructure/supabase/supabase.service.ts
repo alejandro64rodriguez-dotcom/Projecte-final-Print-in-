@@ -33,6 +33,17 @@ export class SupabaseService {
     });
   }
 
+  createAuthenticatedAuthClient(accessToken: string): SupabaseClient<Database> {
+    return createClient<Database>(this.url, this.publishableKey, {
+      auth: this.statelessAuth,
+      global: {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      },
+    });
+  }
+
   createAdminClient(): SupabaseClient<Database> {
     return createClient<Database>(this.url, this.secretKey, {
       auth: this.statelessAuth,

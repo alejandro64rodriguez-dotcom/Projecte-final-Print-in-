@@ -5,6 +5,7 @@ import type { LoginInput } from './login.use-case.js';
 import type { LoginPort, LoginResult } from '../ports/auth-provider.port.js';
 import type { ProfileRepositoryPort, UserProfile } from '../ports/profile-repository.port.js';
 import type { LoginSecurityRepositoryPort } from '../ports/login-security-repository.port.js';
+import type { MfaAssurancePort } from '../ports/mfa-provider.port.js';
 import type { LoginSecurity } from '../../domain/entities/login-security.entity.js';
 import { AuthDomainError } from '../../domain/errors/auth-domain.error.js';
 
@@ -13,6 +14,7 @@ describe('LoginUseCase', () => {
   let authProvider: Mocked<LoginPort>;
   let profileRepository: Mocked<ProfileRepositoryPort>;
   let loginSecurityRepository: Mocked<LoginSecurityRepositoryPort>;
+  let mfaProvider: Mocked<MfaAssurancePort>;
 
   const now = new Date('2026-12-14T10:00:00.000Z');
 
@@ -86,10 +88,20 @@ describe('LoginUseCase', () => {
         .mockResolvedValue(undefined),
     };
 
+    mfaProvider = {
+      getAssuranceLevel:
+        vi.fn<MfaAssurancePort['getAssuranceLevel']>()
+          .mockResolvedValue({
+            currentLevel: 'aal1',
+            nextLevel: 'aal1',
+          }),
+    };
+
     useCase = new LoginUseCase(
       authProvider,
       profileRepository,
       loginSecurityRepository,
+      mfaProvider,
     );
   });
 
@@ -111,6 +123,7 @@ describe('LoginUseCase', () => {
           emailVerified: true,
         },
         session: loginResult.session,
+        mfaRequirement: 'none',
       });
 
       expect(authProvider.login).toHaveBeenCalledExactlyOnceWith(
@@ -528,6 +541,194 @@ describe('LoginUseCase', () => {
       loginSecurityRepository.reset.mockRejectedValueOnce(error);
 
       await expect(useCase.execute(validInput)).rejects.toBe(error);
+    });
+  });
+
+  describe('multi-factor authentication', () => {
+    it('should retrieve the assurance level using the access token', async () => {
+      await useCase.execute(validInput);
+
+      expect(
+        mfaProvider.getAssuranceLevel,
+      ).toHaveBeenCalledExactlyOnceWith(
+        loginResult.session.accessToken,
+      );
+    });
+
+    it('should not require MFA for a regular user without a verified factor', async () => {
+      const result = await useCase.execute(validInput);
+
+      expect(result.mfaRequirement).toBe('none');
+    });
+
+    it('should require MFA verification for a regular user with a verified factor', async () => {
+      mfaProvider.getAssuranceLevel.mockResolvedValueOnce({
+        currentLevel: 'aal1',
+        nextLevel: 'aal2',
+      });
+
+      const result = await useCase.execute(validInput);
+
+      expect(result.mfaRequirement).toBe('verification_required');
+    });
+
+    it('should not require additional verification for a regular user at AAL2', async () => {
+      mfaProvider.getAssuranceLevel.mockResolvedValueOnce({
+        currentLevel: 'aal2',
+        nextLevel: 'aal2',
+      });
+
+      const result = await useCase.execute(validInput);
+
+      expect(result.mfaRequirement).toBe('none');
+    });
+
+    it('should require MFA enrollment for an administrator without a verified factor', async () => {
+      profileRepository.findById.mockResolvedValueOnce({
+        ...profile,
+        role: 'admin',
+      });
+
+      const result = await useCase.execute(validInput);
+
+      expect(result.mfaRequirement).toBe('enrollment_required');
+    });
+
+    it('should require MFA verification for an administrator with a verified factor', async () => {
+      profileRepository.findById.mockResolvedValueOnce({
+        ...profile,
+        role: 'admin',
+      });
+
+      mfaProvider.getAssuranceLevel.mockResolvedValueOnce({
+        currentLevel: 'aal1',
+        nextLevel: 'aal2',
+      });
+
+      const result = await useCase.execute(validInput);
+
+      expect(result.mfaRequirement).toBe('verification_required');
+    });
+
+    it('should not require additional verification for an administrator at AAL2', async () => {
+      profileRepository.findById.mockResolvedValueOnce({
+        ...profile,
+        role: 'admin',
+      });
+
+      mfaProvider.getAssuranceLevel.mockResolvedValueOnce({
+        currentLevel: 'aal2',
+        nextLevel: 'aal2',
+      });
+
+      const result = await useCase.execute(validInput);
+
+      expect(result.mfaRequirement).toBe('none');
+    });
+
+    it('should retrieve the assurance level after validating the profile', async () => {
+      await useCase.execute(validInput);
+
+      expect(
+        profileRepository.findById,
+      ).toHaveBeenCalledBefore(mfaProvider.getAssuranceLevel);
+    });
+
+    it('should check MFA requirements before resetting login security', async () => {
+      await useCase.execute(validInput);
+
+      expect(
+        mfaProvider.getAssuranceLevel,
+      ).toHaveBeenCalledBefore(loginSecurityRepository.reset);
+    });
+
+    it('should not retrieve MFA assurance for a locked account', async () => {
+      loginSecurityRepository.findByEmail.mockResolvedValueOnce(
+        lockedSecurity,
+      );
+
+      await expect(
+        useCase.execute(validInput),
+      ).rejects.toMatchObject({
+        code: 'ACCOUNT_LOCKED',
+      });
+
+      expect(mfaProvider.getAssuranceLevel).not.toHaveBeenCalled();
+    });
+
+    it('should not retrieve MFA assurance for invalid credentials', async () => {
+      authProvider.login.mockRejectedValueOnce(
+        new AuthDomainError('INVALID_CREDENTIALS'),
+      );
+
+      await expect(
+        useCase.execute(validInput),
+      ).rejects.toMatchObject({
+        code: 'INVALID_CREDENTIALS',
+      });
+
+      expect(mfaProvider.getAssuranceLevel).not.toHaveBeenCalled();
+    });
+
+    it('should not retrieve MFA assurance for an unverified email', async () => {
+      authProvider.login.mockResolvedValueOnce({
+        ...loginResult,
+        emailVerified: false,
+      });
+
+      await expect(
+        useCase.execute(validInput),
+      ).rejects.toMatchObject({
+        code: 'EMAIL_NOT_VERIFIED',
+      });
+
+      expect(mfaProvider.getAssuranceLevel).not.toHaveBeenCalled();
+    });
+
+    it('should not retrieve MFA assurance for a missing profile', async () => {
+      profileRepository.findById.mockResolvedValueOnce(null);
+
+      await expect(
+        useCase.execute(validInput),
+      ).rejects.toMatchObject({
+        code: 'PROFILE_NOT_FOUND',
+      });
+
+      expect(mfaProvider.getAssuranceLevel).not.toHaveBeenCalled();
+    });
+
+    it('should return the session when MFA enrollment is required', async () => {
+      profileRepository.findById.mockResolvedValueOnce({
+        ...profile,
+        role: 'admin',
+      });
+
+      const result = await useCase.execute(validInput);
+
+      expect(result.session).toEqual(loginResult.session);
+      expect(result.mfaRequirement).toBe('enrollment_required');
+    });
+
+    it('should return the session when MFA verification is required', async () => {
+      mfaProvider.getAssuranceLevel.mockResolvedValueOnce({
+        currentLevel: 'aal1',
+        nextLevel: 'aal2',
+      });
+
+      const result = await useCase.execute(validInput);
+
+      expect(result.session).toEqual(loginResult.session);
+      expect(result.mfaRequirement).toBe('verification_required');
+    });
+
+    it('should propagate MFA provider errors', async () => {
+      const error = new Error('MFA provider unavailable');
+
+      mfaProvider.getAssuranceLevel.mockRejectedValueOnce(error);
+
+      await expect(useCase.execute(validInput)).rejects.toBe(error);
+
+      expect(loginSecurityRepository.reset).not.toHaveBeenCalled();
     });
   });
 });

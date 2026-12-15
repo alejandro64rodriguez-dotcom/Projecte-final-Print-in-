@@ -1,11 +1,14 @@
 import type { LoginPort, LoginResult } from '../ports/auth-provider.port.js';
 import type { ProfileRepositoryPort } from '../ports/profile-repository.port.js';
 import type { LoginSecurityRepositoryPort } from '../ports/login-security-repository.port.js';
+import type { MfaAssurancePort } from '../ports/mfa-provider.port.js';
 import type { User } from '../../domain/entities/user.entity.js';
 import type { Session } from '../../domain/entities/session.entity.js';
+import type { MfaRequirement } from '../../domain/services/mfa-policy.service.js';
 import { Email } from '../../domain/value-objects/email.vo.js';
 import { AuthDomainError } from '../../domain/errors/auth-domain.error.js';
 import { LoginSecurityService } from '../../domain/services/login-security.service.js';
+import { MfaPolicyService } from '../../domain/services/mfa-policy.service.js';
 
 export interface LoginInput {
   readonly email: string;
@@ -15,6 +18,7 @@ export interface LoginInput {
 export interface LoginOutput {
   readonly user: User;
   readonly session: Session;
+  readonly mfaRequirement: MfaRequirement;
 }
 
 export class LoginUseCase {
@@ -22,6 +26,7 @@ export class LoginUseCase {
     private readonly authProvider: LoginPort,
     private readonly profileRepository: ProfileRepositoryPort,
     private readonly loginSecurityRepository: LoginSecurityRepositoryPort,
+    private readonly mfaProvider: MfaAssurancePort,
   ) {}
 
   async execute(input: LoginInput): Promise<LoginOutput> {
@@ -84,6 +89,15 @@ export class LoginUseCase {
       throw new AuthDomainError('PROFILE_NOT_FOUND');
     }
 
+    const assurance = await this.mfaProvider.getAssuranceLevel(
+      result.session.accessToken,
+    );
+
+    const mfaRequirement = MfaPolicyService.getRequirement(
+      profile.role,
+      assurance,
+    );
+
     await this.loginSecurityRepository.reset(result.userId);
 
     return {
@@ -96,6 +110,7 @@ export class LoginUseCase {
         emailVerified: result.emailVerified,
       },
       session: result.session,
+      mfaRequirement,
     };
   }
 }

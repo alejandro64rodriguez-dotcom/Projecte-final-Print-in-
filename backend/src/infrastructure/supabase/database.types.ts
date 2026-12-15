@@ -47,7 +47,26 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      get_login_security: {
+        Args: { p_email: string }
+        Returns: {
+          failed_attempts: number
+          first_failed_at: string
+          locked_until: string
+          user_id: string
+        }[]
+      }
+      register_failed_login_attempt: {
+        Args: { p_email: string; p_now: string }
+        Returns: {
+          failed_attempts: number
+          first_failed_at: string
+          locked_until: string
+          newly_locked: boolean
+          user_id: string
+        }[]
+      }
+      reset_login_security: { Args: { p_user_id: string }; Returns: undefined }
     }
     Enums: {
       user_role: "user" | "admin"

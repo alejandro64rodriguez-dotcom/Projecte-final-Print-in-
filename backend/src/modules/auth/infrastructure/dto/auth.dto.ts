@@ -3,6 +3,8 @@ import {
   IsString,
   IsNotEmpty,
   IsUUID,
+  IsBoolean,
+  ValidateIf,
   Matches,
 } from 'class-validator';
 
@@ -34,6 +36,10 @@ export class LoginDto {
   @IsString()
   @IsNotEmpty()
   password!: string;
+
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @IsBoolean()
+  rememberMe?: boolean;
 }
 
 export class VerifyEmailDto {

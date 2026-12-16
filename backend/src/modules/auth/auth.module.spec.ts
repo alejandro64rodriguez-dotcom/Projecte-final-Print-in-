@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Test, type TestingModule } from '@nestjs/testing';
+import { ConfigService } from '@nestjs/config';
 import { SupabaseService } from '../../infrastructure/supabase/supabase.service.js';
 import { AuthModule } from './auth.module.js';
 import { AUTH_TOKENS } from './auth.tokens.js';
@@ -23,6 +24,19 @@ import { ResetPasswordUseCase } from './application/use-cases/reset-password.use
 import { EnrollMfaUseCase } from './application/use-cases/enroll-mfa.use-case.js';
 import { ChallengeMfaUseCase } from './application/use-cases/challenge-mfa.use-case.js';
 import { VerifyMfaUseCase } from './application/use-cases/verify-mfa.use-case.js';
+import { GetCurrentSessionUseCase } from './application/use-cases/get-current-session.use-case.js';
+
+import { AuthController } from './infrastructure/controllers/auth.controller.js';
+import { AuthSessionController } from './infrastructure/controllers/auth-session.controller.js';
+
+import { RefreshCookieService } from './infrastructure/services/refresh-cookie.service.js';
+import { CsrfGuard } from './infrastructure/guards/csrf.guard.js';
+
+import {
+  AuthGuard,
+  RolesGuard,
+  MfaGuard,
+} from './infrastructure/guards/auth.guards.js';
 
 describe('AuthModule', () => {
   let module: TestingModule;
@@ -33,6 +47,14 @@ describe('AuthModule', () => {
     })
       .overrideProvider(SupabaseService)
       .useValue({})
+      .overrideProvider(ConfigService)
+      .useValue(
+        new ConfigService({
+          NODE_ENV: 'test',
+          FRONTEND_URL: 'http://localhost:3000',
+          AUTH_COOKIE_SECRET: 'a1'.repeat(32),
+        }),
+      )
       .compile();
   });
 
@@ -124,12 +146,44 @@ describe('AuthModule', () => {
     EnrollMfaUseCase,
     ChallengeMfaUseCase,
     VerifyMfaUseCase,
+    GetCurrentSessionUseCase,
   ] as const)(
     'should resolve %s',
     (useCase) => {
-      expect(module.get<object>(useCase)).toBeInstanceOf(
-        useCase,
-      );
+      expect(module.get<object>(useCase))
+        .toBeInstanceOf(useCase);
+    },
+  );
+
+  it.each([
+    AuthController,
+    AuthSessionController,
+  ] as const)(
+    'should resolve the controller %s',
+    (controller) => {
+      expect(
+        module.get<object>(controller),
+      ).toBeInstanceOf(controller);
+    },
+  );
+
+  it('should resolve RefreshCookieService', () => {
+    expect(
+      module.get(RefreshCookieService),
+    ).toBeInstanceOf(RefreshCookieService);
+  });
+
+  it.each([
+    AuthGuard,
+    RolesGuard,
+    MfaGuard,
+    CsrfGuard,
+  ] as const)(
+    'should resolve the guard %s',
+    (guard) => {
+      expect(
+        module.get<object>(guard),
+      ).toBeInstanceOf(guard);
     },
   );
 });

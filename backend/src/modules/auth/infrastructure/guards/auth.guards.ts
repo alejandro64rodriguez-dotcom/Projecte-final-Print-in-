@@ -16,15 +16,14 @@ import { AUTH_TOKENS } from '../../../auth/auth.tokens.js';
 
 import type { ProfileRepositoryPort } from '../../application/ports/profile-repository.port.js';
 import type { MfaAssurancePort } from '../../application/ports/mfa-provider.port.js';
-import type { UserRole } from '../../domain/entities/user.entity.js';
+import type { User, UserRole } from '../../domain/entities/user.entity.js';
 
 import { MfaPolicyService } from '../../domain/services/mfa-policy.service.js';
 import { AuthDomainError } from '../../domain/errors/auth-domain.error.js';
 import { ROLES_KEY } from './roles.decorator.js';
 
 export interface AuthenticatedUser {
-  readonly userId: string;
-  readonly role: UserRole;
+  readonly user: User;
   readonly accessToken: string;
 }
 
@@ -60,7 +59,9 @@ export class AuthGuard implements CanActivate {
     const accessToken = match?.[1];
 
     if (!accessToken) {
-      throw new UnauthorizedException('INVALID_ACCESS_TOKEN');
+      throw new UnauthorizedException(
+        'INVALID_ACCESS_TOKEN',
+      );
     }
 
     const client = this.supabaseService.createAuthClient();
@@ -75,7 +76,9 @@ export class AuthGuard implements CanActivate {
         error.status === 403 ||
         error.name === 'AuthSessionMissingError'
       ) {
-        throw new UnauthorizedException('INVALID_ACCESS_TOKEN');
+        throw new UnauthorizedException(
+          'INVALID_ACCESS_TOKEN',
+        );
       }
 
       throw new ServiceUnavailableException(
@@ -84,11 +87,18 @@ export class AuthGuard implements CanActivate {
     }
 
     if (!data.user) {
-      throw new UnauthorizedException('INVALID_ACCESS_TOKEN');
+      throw new UnauthorizedException(
+        'INVALID_ACCESS_TOKEN',
+      );
     }
 
-    if (!data.user.email_confirmed_at) {
-      throw new ForbiddenException('EMAIL_NOT_VERIFIED');
+    if (
+      !data.user.email ||
+      !data.user.email_confirmed_at
+    ) {
+      throw new ForbiddenException(
+        'EMAIL_NOT_VERIFIED',
+      );
     }
 
     const profile = await this.profileRepository.findById(
@@ -97,17 +107,30 @@ export class AuthGuard implements CanActivate {
     );
 
     if (!profile || profile.id !== data.user.id) {
-      throw new ForbiddenException('PROFILE_NOT_FOUND');
+      throw new ForbiddenException(
+        'PROFILE_NOT_FOUND',
+      );
     }
 
-    if (profile.role !== 'user' && profile.role !== 'admin') {
-      throw new ForbiddenException('INSUFFICIENT_PERMISSIONS');
+    if (
+      profile.role !== 'user' &&
+      profile.role !== 'admin'
+    ) {
+      throw new ForbiddenException(
+        'INSUFFICIENT_PERMISSIONS',
+      );
     }
 
     request.auth = {
-      userId: data.user.id,
-      role: profile.role,
       accessToken,
+      user: {
+        id: data.user.id,
+        email: data.user.email,
+        firstName: profile.firstName,
+        lastName: profile.lastName,
+        role: profile.role,
+        emailVerified: true,
+      },
     };
 
     return true;
@@ -121,17 +144,23 @@ export class RolesGuard implements CanActivate {
     private readonly reflector: Reflector,
   ) {}
 
-  canActivate(context: ExecutionContext): boolean {
+  canActivate(
+    context: ExecutionContext,
+  ): boolean {
     const request = context
       .switchToHttp()
       .getRequest<AuthenticatedRequest>();
 
     if (!request.auth) {
-      throw new UnauthorizedException('INVALID_ACCESS_TOKEN');
+      throw new UnauthorizedException(
+        'INVALID_ACCESS_TOKEN',
+      );
     }
 
     const requiredRoles =
-      this.reflector.getAllAndOverride<readonly UserRole[]>(
+      this.reflector.getAllAndOverride<
+        readonly UserRole[]
+      >(
         ROLES_KEY,
         [
           context.getHandler(),
@@ -143,8 +172,14 @@ export class RolesGuard implements CanActivate {
       return true;
     }
 
-    if (!requiredRoles.includes(request.auth.role)) {
-      throw new ForbiddenException('INSUFFICIENT_PERMISSIONS');
+    if (
+      !requiredRoles.includes(
+        request.auth.user.role,
+      )
+    ) {
+      throw new ForbiddenException(
+        'INSUFFICIENT_PERMISSIONS',
+      );
     }
 
     return true;
@@ -166,17 +201,24 @@ export class MfaGuard implements CanActivate {
       .getRequest<AuthenticatedRequest>();
 
     if (!request.auth) {
-      throw new UnauthorizedException('INVALID_ACCESS_TOKEN');
+      throw new UnauthorizedException(
+        'INVALID_ACCESS_TOKEN',
+      );
     }
 
-    const { accessToken, role } = request.auth;
+    const { accessToken, user } = request.auth;
 
     try {
       const assurance =
-        await this.mfaProvider.getAssuranceLevel(accessToken);
+        await this.mfaProvider.getAssuranceLevel(
+          accessToken,
+        );
 
       const requirement =
-        MfaPolicyService.getRequirement(role, assurance);
+        MfaPolicyService.getRequirement(
+          user.role,
+          assurance,
+        );
 
       if (requirement === 'enrollment_required') {
         throw new ForbiddenException(
@@ -185,7 +227,9 @@ export class MfaGuard implements CanActivate {
       }
 
       if (requirement === 'verification_required') {
-        throw new ForbiddenException('MFA_REQUIRED');
+        throw new ForbiddenException(
+          'MFA_REQUIRED',
+        );
       }
 
       return true;

@@ -2,6 +2,7 @@ import { NestFactory } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
 import { ValidationPipe } from '@nestjs/common';
 import helmet from 'helmet';
+import cookieParser from 'cookie-parser';
 import { AppModule } from './app.module.js';
 
 async function bootstrap() {
@@ -10,9 +11,20 @@ async function bootstrap() {
 
   app.use(helmet());
 
+  app.use(
+    cookieParser(
+      config.getOrThrow<string>('AUTH_COOKIE_SECRET'),
+    ),
+  );
+
   app.enableCors({
     origin: config.getOrThrow<string>('FRONTEND_URL'),
-    credentials: false,
+    credentials: true,
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'X-CSRF-Protection',
+    ],
   });
 
   app.useGlobalPipes(

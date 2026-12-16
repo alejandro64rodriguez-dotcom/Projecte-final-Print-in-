@@ -10,7 +10,11 @@ import {
   UseFilters,
   UseGuards,
   Header,
+  Req,
+  Res,
 } from '@nestjs/common';
+
+import type { Request, Response } from 'express';
 
 import { RegisterUseCase } from '../../application/use-cases/register.use-case.js';
 import { LoginUseCase } from '../../application/use-cases/login.use-case.js';
@@ -24,8 +28,12 @@ import { EnrollMfaUseCase } from '../../application/use-cases/enroll-mfa.use-cas
 import { ChallengeMfaUseCase } from '../../application/use-cases/challenge-mfa.use-case.js';
 import { VerifyMfaUseCase } from '../../application/use-cases/verify-mfa.use-case.js';
 
+import { AuthDomainError } from '../../domain/errors/auth-domain.error.js';
 import { AuthExceptionFilter } from '../filters/auth-exception.filter.js';
 import { AuthGuard } from '../guards/auth.guards.js';
+import { CsrfGuard } from '../guards/csrf.guard.js';
+import { RefreshCookieService } from '../services/refresh-cookie.service.js';
+import { mapSessionResponse } from '../mappers/auth-response.mapper.js';
 
 import {
   RegisterDto,
@@ -34,7 +42,6 @@ import {
   ResendVerificationEmailDto,
   ForgotPasswordDto,
   ResetPasswordDto,
-  RefreshSessionDto,
   ChallengeMfaDto,
   VerifyMfaDto,
 } from '../dto/auth.dto.js';
@@ -75,6 +82,9 @@ export class AuthController {
 
     @Inject(VerifyMfaUseCase)
     private readonly verifyMfaUseCase: VerifyMfaUseCase,
+
+    @Inject(RefreshCookieService)
+    private readonly refreshCookieService: RefreshCookieService,
   ) {}
 
   @Post('register')
@@ -84,10 +94,33 @@ export class AuthController {
   }
 
   @Post('login')
+  @UseGuards(CsrfGuard)
   @HttpCode(HttpStatus.OK)
   @Header('Cache-Control', 'no-store')
-  async login(@Body() dto: LoginDto) {
-    return this.loginUseCase.execute(dto);
+  async login(
+    @Body() dto: LoginDto,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const result = await this.loginUseCase.execute({
+      email: dto.email,
+      password: dto.password,
+    });
+
+    const rememberMe =
+      result.user.role === 'user' &&
+      dto.rememberMe === true;
+
+    this.refreshCookieService.issue(
+      response,
+      result.session,
+      rememberMe,
+    );
+
+    return {
+      user: result.user,
+      session: mapSessionResponse(result.session),
+      mfaRequirement: result.mfaRequirement,
+    };
   }
 
   @Post('verify-email')
@@ -101,7 +134,9 @@ export class AuthController {
   async resendVerificationEmail(
     @Body() dto: ResendVerificationEmailDto,
   ) {
-    await this.resendVerificationEmailUseCase.execute(dto.email);
+    await this.resendVerificationEmailUseCase.execute(
+      dto.email,
+    );
   }
 
   @Post('forgot-password')
@@ -117,21 +152,84 @@ export class AuthController {
   }
 
   @Post('refresh')
+  @UseGuards(CsrfGuard)
   @HttpCode(HttpStatus.OK)
   @Header('Cache-Control', 'no-store')
-  async refreshSession(@Body() dto: RefreshSessionDto) {
-    return this.refreshSessionUseCase.execute(dto.refreshToken);
+  async refreshSession(
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const payload = this.refreshCookieService.read(
+      request,
+    );
+
+    if (!payload) {
+      this.refreshCookieService.clear(response);
+
+      throw new UnauthorizedException(
+        'INVALID_REFRESH_TOKEN',
+      );
+    }
+
+    try {
+      const session =
+        await this.refreshSessionUseCase.execute(
+          payload.refreshToken,
+        );
+
+      this.refreshCookieService.rotate(
+        response,
+        session,
+        payload,
+      );
+
+      return mapSessionResponse(session);
+    } catch (error) {
+      if (this.isInvalidSessionError(error)) {
+        this.refreshCookieService.clear(response);
+      }
+
+      throw error;
+    }
   }
 
   @Post('logout')
-  @UseGuards(AuthGuard)
+  @UseGuards(CsrfGuard)
   @HttpCode(HttpStatus.NO_CONTENT)
+  @Header('Cache-Control', 'no-store')
   async logout(
-    @Headers('authorization') authorization?: string,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
   ) {
-    const accessToken = this.extractAccessToken(authorization);
+    try {
+      const payload = this.refreshCookieService.read(
+        request,
+      );
 
-    await this.logoutUseCase.execute(accessToken);
+      if (!payload) {
+        return;
+      }
+
+      const session =
+        await this.refreshSessionUseCase.execute(
+          payload.refreshToken,
+        );
+
+      this.refreshCookieService.assertSameSession(
+        session.accessToken,
+        payload,
+      );
+
+      await this.logoutUseCase.execute(
+        session.accessToken,
+      );
+    } catch (error) {
+      if (!this.isInvalidSessionError(error)) {
+        throw error;
+      }
+    } finally {
+      this.refreshCookieService.clear(response);
+    }
   }
 
   @Post('mfa/enroll')
@@ -141,19 +239,25 @@ export class AuthController {
   async enrollMfa(
     @Headers('authorization') authorization?: string,
   ) {
-    const accessToken = this.extractAccessToken(authorization);
+    const accessToken =
+      this.extractAccessToken(authorization);
 
-    return this.enrollMfaUseCase.execute({ accessToken });
+    return this.enrollMfaUseCase.execute({
+      accessToken,
+    });
   }
 
   @Post('mfa/challenge')
   @UseGuards(AuthGuard)
   @HttpCode(HttpStatus.OK)
   async challengeMfa(
-    @Headers('authorization') authorization: string | undefined,
+    @Headers('authorization')
+    authorization: string | undefined,
+
     @Body() dto: ChallengeMfaDto,
   ) {
-    const accessToken = this.extractAccessToken(authorization);
+    const accessToken =
+      this.extractAccessToken(authorization);
 
     return this.challengeMfaUseCase.execute({
       accessToken,
@@ -162,30 +266,78 @@ export class AuthController {
   }
 
   @Post('mfa/verify')
-  @UseGuards(AuthGuard)
+  @UseGuards(CsrfGuard, AuthGuard)
   @HttpCode(HttpStatus.OK)
   @Header('Cache-Control', 'no-store')
   async verifyMfa(
-    @Headers('authorization') authorization: string | undefined,
-    @Body() dto: VerifyMfaDto,
-  ) {
-    const accessToken = this.extractAccessToken(authorization);
+    @Headers('authorization')
+    authorization: string | undefined,
 
-    return this.verifyMfaUseCase.execute({
+    @Body() dto: VerifyMfaDto,
+
+    @Req() request: Request,
+
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const accessToken =
+      this.extractAccessToken(authorization);
+
+    const payload = this.refreshCookieService.read(
+      request,
+    );
+
+    if (!payload) {
+      throw new UnauthorizedException(
+        'INVALID_REFRESH_TOKEN',
+      );
+    }
+
+    this.refreshCookieService.assertSameSession(
       accessToken,
-      factorId: dto.factorId,
-      challengeId: dto.challengeId,
-      code: dto.code,
-    });
+      payload,
+    );
+
+    const session =
+      await this.verifyMfaUseCase.execute({
+        accessToken,
+        factorId: dto.factorId,
+        challengeId: dto.challengeId,
+        code: dto.code,
+      });
+
+    this.refreshCookieService.rotate(
+      response,
+      session,
+      payload,
+    );
+
+    return mapSessionResponse(session);
   }
 
-  private extractAccessToken(authorization?: string): string {
+  private isInvalidSessionError(
+    error: unknown,
+  ): boolean {
+    return (
+      error instanceof AuthDomainError &&
+      (
+        error.code === 'INVALID_REFRESH_TOKEN' ||
+        error.code === 'SESSION_REVOKED' ||
+        error.code === 'SESSION_EXPIRED'
+      )
+    );
+  }
+
+  private extractAccessToken(
+    authorization?: string,
+  ): string {
     const match = /^Bearer[ \t]+(\S+)$/i.exec(
       authorization ?? '',
     );
 
     if (!match?.[1]) {
-      throw new UnauthorizedException('INVALID_ACCESS_TOKEN');
+      throw new UnauthorizedException(
+        'INVALID_ACCESS_TOKEN',
+      );
     }
 
     return match[1];

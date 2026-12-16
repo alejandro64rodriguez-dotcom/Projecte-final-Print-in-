@@ -1,19 +1,24 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
 import {
   ForbiddenException,
   UnauthorizedException,
   ServiceUnavailableException,
   type ExecutionContext,
 } from '@nestjs/common';
+
 import type { Reflector } from '@nestjs/core';
 import type { SupabaseService } from '../../../../infrastructure/supabase/supabase.service.js';
 import type { ProfileRepositoryPort } from '../../application/ports/profile-repository.port.js';
 import type { MfaAssurancePort } from '../../application/ports/mfa-provider.port.js';
+import type { User, UserRole } from '../../domain/entities/user.entity.js';
+
 import {
   AuthGuard,
   RolesGuard,
   MfaGuard,
   type AuthenticatedRequest,
+  type AuthenticatedUser,
 } from './auth.guards.js';
 
 describe('Auth guards', () => {
@@ -41,6 +46,7 @@ describe('Auth guards', () => {
 
   const accessToken = 'test-access-token';
   const userId = 'test-user-id';
+  const email = 'user@example.com';
 
   const profile = {
     id: userId,
@@ -48,6 +54,24 @@ describe('Auth guards', () => {
     lastName: 'Doe',
     role: 'user',
   } as const;
+
+  const user: User = {
+    ...profile,
+    email,
+    emailVerified: true,
+  };
+
+  function createAuthenticatedUser(
+    role: UserRole = 'user',
+  ): AuthenticatedUser {
+    return {
+      accessToken,
+      user: {
+        ...user,
+        role,
+      },
+    };
+  }
 
   let request: AuthenticatedRequest;
   let context: ExecutionContext;
@@ -80,6 +104,7 @@ describe('Auth guards', () => {
       data: {
         user: {
           id: userId,
+          email,
           email_confirmed_at: '2026-12-15T12:00:00Z',
         },
       },
@@ -120,16 +145,47 @@ describe('Auth guards', () => {
       );
     });
 
-    it('should attach the authenticated user to the request', async () => {
+    it('should attach the complete authenticated user to the request', async () => {
       await expect(
         authGuard.canActivate(context),
       ).resolves.toBe(true);
 
       expect(request.auth).toEqual({
-        userId,
-        role: 'user',
         accessToken,
+        user: {
+          id: userId,
+          email,
+          firstName: 'John',
+          lastName: 'Doe',
+          role: 'user',
+          emailVerified: true,
+        },
       });
+    });
+
+    it('should obtain the administrator role from the profile', async () => {
+      findById.mockResolvedValue({
+        ...profile,
+        role: 'admin',
+      });
+
+      await authGuard.canActivate(context);
+
+      expect(request.auth?.user.role).toBe('admin');
+    });
+
+    it('should remove previously attached authentication data', async () => {
+      request.auth = createAuthenticatedUser('admin');
+
+      request.headers.authorization = undefined;
+
+      await expect(
+        authGuard.canActivate(context),
+      ).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+
+      expect(request.auth).toBeUndefined();
     });
 
     it.each([
@@ -180,6 +236,7 @@ describe('Auth guards', () => {
         data: {
           user: {
             id: userId,
+            email,
             email_confirmed_at: undefined,
           },
         },
@@ -188,7 +245,27 @@ describe('Auth guards', () => {
 
       await expect(
         authGuard.canActivate(context),
-      ).rejects.toBeInstanceOf(ForbiddenException);
+      ).rejects.toThrow('EMAIL_NOT_VERIFIED');
+    });
+
+    it('should reject users without an email address', async () => {
+      getUser.mockResolvedValue({
+        data: {
+          user: {
+            id: userId,
+            email: undefined,
+            email_confirmed_at:
+              '2026-12-15T12:00:00Z',
+          },
+        },
+        error: null,
+      });
+
+      await expect(
+        authGuard.canActivate(context),
+      ).rejects.toThrow('EMAIL_NOT_VERIFIED');
+
+      expect(findById).not.toHaveBeenCalled();
     });
 
     it('should reject a missing user profile', async () => {
@@ -232,17 +309,15 @@ describe('Auth guards', () => {
 
       await expect(
         authGuard.canActivate(context),
-      ).rejects.toBeInstanceOf(ServiceUnavailableException);
+      ).rejects.toBeInstanceOf(
+        ServiceUnavailableException,
+      );
     });
   });
 
   describe('RolesGuard', () => {
     beforeEach(() => {
-      request.auth = {
-        userId,
-        role: 'user',
-        accessToken,
-      };
+      request.auth = createAuthenticatedUser();
     });
 
     it('should allow access when no specific role is required', () => {
@@ -258,11 +333,7 @@ describe('Auth guards', () => {
     });
 
     it('should allow administrators to access admin endpoints', () => {
-      request.auth = {
-        userId,
-        role: 'admin',
-        accessToken,
-      };
+      request.auth = createAuthenticatedUser('admin');
 
       getAllAndOverride.mockReturnValue(['admin']);
 
@@ -294,11 +365,7 @@ describe('Auth guards', () => {
     ] as const)(
       'should allow %s with levels %s and %s',
       async (role, currentLevel, nextLevel) => {
-        request.auth = {
-          userId,
-          role,
-          accessToken,
-        };
+        request.auth = createAuthenticatedUser(role);
 
         getAssuranceLevel.mockResolvedValue({
           currentLevel,
@@ -321,11 +388,7 @@ describe('Auth guards', () => {
     ] as const)(
       'should reject %s with levels %s and %s',
       async (role, currentLevel, nextLevel, code) => {
-        request.auth = {
-          userId,
-          role,
-          accessToken,
-        };
+        request.auth = createAuthenticatedUser(role);
 
         getAssuranceLevel.mockResolvedValue({
           currentLevel,
@@ -339,11 +402,7 @@ describe('Auth guards', () => {
     );
 
     it('should reject revoked MFA sessions', async () => {
-      request.auth = {
-        userId,
-        role: 'admin',
-        accessToken,
-      };
+      request.auth = createAuthenticatedUser('admin');
 
       getAssuranceLevel.mockResolvedValue({
         currentLevel: 'aal2',
@@ -364,11 +423,7 @@ describe('Auth guards', () => {
     });
 
     it('should not authorize requests when the provider fails', async () => {
-      request.auth = {
-        userId,
-        role: 'admin',
-        accessToken,
-      };
+      request.auth = createAuthenticatedUser('admin');
 
       const error = new Error('Provider unavailable');
 

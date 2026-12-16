@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { UnauthorizedException } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { AuthController } from './auth.controller.js';
 
 import type { RegisterUseCase } from '../../application/use-cases/register.use-case.js';
@@ -13,6 +14,8 @@ import type { LogoutUseCase } from '../../application/use-cases/logout.use-case.
 import type { EnrollMfaUseCase } from '../../application/use-cases/enroll-mfa.use-case.js';
 import type { ChallengeMfaUseCase } from '../../application/use-cases/challenge-mfa.use-case.js';
 import type { VerifyMfaUseCase } from '../../application/use-cases/verify-mfa.use-case.js';
+import type { RefreshCookieService } from '../services/refresh-cookie.service.js';
+import { AuthDomainError } from '../../domain/errors/auth-domain.error.js';
 
 describe('AuthController', () => {
   const register = vi.fn();
@@ -27,7 +30,18 @@ describe('AuthController', () => {
   const challengeMfa = vi.fn();
   const verifyMfa = vi.fn();
 
+  const cookieService = {
+    issue: vi.fn(),
+    read: vi.fn(),
+    rotate: vi.fn(),
+    clear: vi.fn(),
+    assertSameSession: vi.fn(),
+  };
+
   let controller: AuthController;
+
+  const request = {} as Request;
+  const response = {} as Response;
 
   const email = 'user@example.com';
   const password = 'SecurePassword2026';
@@ -44,8 +58,42 @@ describe('AuthController', () => {
     expiresAt: 1800000000,
   };
 
+  const sessionResponse = {
+    accessToken,
+    expiresAt: session.expiresAt,
+  };
+
+  const cookiePayload = {
+    sessionId: '550e8400-e29b-41d4-a716-446655440002',
+    refreshToken,
+    rememberUntil: null,
+  };
+
+  const user = {
+    id: 'user-id',
+    email,
+    firstName: 'John',
+    lastName: 'Doe',
+    role: 'user',
+    emailVerified: true,
+  };
+
+  const loginResult = {
+    user,
+    session,
+    mfaRequirement: 'none',
+  };
+
+  const mfaDto = {
+    factorId,
+    challengeId,
+    code: '012345',
+  };
+
   beforeEach(() => {
     vi.resetAllMocks();
+
+    cookieService.read.mockReturnValue(cookiePayload);
 
     controller = new AuthController(
       { execute: register } as unknown as RegisterUseCase,
@@ -59,6 +107,7 @@ describe('AuthController', () => {
       { execute: enrollMfa } as unknown as EnrollMfaUseCase,
       { execute: challengeMfa } as unknown as ChallengeMfaUseCase,
       { execute: verifyMfa } as unknown as VerifyMfaUseCase,
+      cookieService as unknown as RefreshCookieService,
     );
   });
 
@@ -76,26 +125,101 @@ describe('AuthController', () => {
     expect(register).toHaveBeenCalledExactlyOnceWith(dto);
   });
 
-  it('should return the login result', async () => {
-    const dto = { email, password };
+  describe('login', () => {
+    it('should return the login result without the refresh token', async () => {
+      login.mockResolvedValue(loginResult);
 
-    const result = {
-      user: {
-        id: 'user-id',
+      await expect(
+        controller.login({ email, password }, response),
+      ).resolves.toEqual({
+        user,
+        session: sessionResponse,
+        mfaRequirement: 'none',
+      });
+
+      expect(login).toHaveBeenCalledExactlyOnceWith({
         email,
-        firstName: 'John',
-        lastName: 'Doe',
-        role: 'user',
-        emailVerified: true,
-      },
-      session,
-    };
+        password,
+      });
 
-    login.mockResolvedValue(result);
+      expect(cookieService.issue)
+        .toHaveBeenCalledExactlyOnceWith(
+          response,
+          session,
+          false,
+        );
+    });
 
-    await expect(controller.login(dto)).resolves.toEqual(result);
+    it('should allow a persistent session for regular users', async () => {
+      login.mockResolvedValue(loginResult);
 
-    expect(login).toHaveBeenCalledExactlyOnceWith(dto);
+      await controller.login(
+        { email, password, rememberMe: true },
+        response,
+      );
+
+      expect(cookieService.issue)
+        .toHaveBeenCalledExactlyOnceWith(
+          response,
+          session,
+          true,
+        );
+
+      expect(login).toHaveBeenCalledExactlyOnceWith({
+        email,
+        password,
+      });
+    });
+
+    it('should not allow persistent cookies for administrators', async () => {
+      login.mockResolvedValue({
+        ...loginResult,
+        user: { ...user, role: 'admin' },
+        mfaRequirement: 'enrollment_required',
+      });
+
+      await controller.login(
+        { email, password, rememberMe: true },
+        response,
+      );
+
+      expect(cookieService.issue)
+        .toHaveBeenCalledExactlyOnceWith(
+          response,
+          session,
+          false,
+        );
+    });
+
+    it('should preserve the MFA requirement', async () => {
+      login.mockResolvedValue({
+        ...loginResult,
+        mfaRequirement: 'verification_required',
+      });
+
+      const result = await controller.login(
+        { email, password },
+        response,
+      );
+
+      expect(result.mfaRequirement).toBe(
+        'verification_required',
+      );
+    });
+
+    it('should not issue a cookie when login fails', async () => {
+      const error = new AuthDomainError(
+        'INVALID_CREDENTIALS',
+      );
+
+      login.mockRejectedValue(error);
+
+      await expect(
+        controller.login({ email, password }, response),
+      ).rejects.toBe(error);
+
+      expect(cookieService.issue).not.toHaveBeenCalled();
+    });
   });
 
   it('should verify an email', async () => {
@@ -118,7 +242,8 @@ describe('AuthController', () => {
   it('should request password recovery', async () => {
     await controller.forgotPassword({ email });
 
-    expect(forgotPassword).toHaveBeenCalledExactlyOnceWith(email);
+    expect(forgotPassword)
+      .toHaveBeenCalledExactlyOnceWith(email);
   });
 
   it('should reset the password', async () => {
@@ -130,24 +255,165 @@ describe('AuthController', () => {
 
     await controller.resetPassword(dto);
 
-    expect(resetPassword).toHaveBeenCalledExactlyOnceWith(dto);
+    expect(resetPassword).toHaveBeenCalledExactlyOnceWith(
+      dto,
+    );
   });
 
-  it('should refresh the session', async () => {
-    refreshSession.mockResolvedValue(session);
+  describe('refresh', () => {
+    it('should refresh a session using the cookie', async () => {
+      refreshSession.mockResolvedValue(session);
 
-    await expect(
-      controller.refreshSession({ refreshToken }),
-    ).resolves.toEqual(session);
+      await expect(
+        controller.refreshSession(request, response),
+      ).resolves.toEqual(sessionResponse);
 
-    expect(refreshSession)
-      .toHaveBeenCalledExactlyOnceWith(refreshToken);
+      expect(cookieService.read)
+        .toHaveBeenCalledExactlyOnceWith(request);
+
+      expect(refreshSession)
+        .toHaveBeenCalledExactlyOnceWith(refreshToken);
+
+      expect(cookieService.rotate)
+        .toHaveBeenCalledExactlyOnceWith(
+          response,
+          session,
+          cookiePayload,
+        );
+    });
+
+    it('should reject requests without a refresh cookie', async () => {
+      cookieService.read.mockReturnValue(null);
+
+      await expect(
+        controller.refreshSession(request, response),
+      ).rejects.toThrow('INVALID_REFRESH_TOKEN');
+
+      expect(refreshSession).not.toHaveBeenCalled();
+
+      expect(cookieService.clear)
+        .toHaveBeenCalledExactlyOnceWith(response);
+    });
+
+    it.each([
+      'INVALID_REFRESH_TOKEN',
+      'SESSION_REVOKED',
+      'SESSION_EXPIRED',
+    ] as const)(
+      'should clear the cookie when refresh fails with %s',
+      async (code) => {
+        const error = new AuthDomainError(code);
+
+        refreshSession.mockRejectedValue(error);
+
+        await expect(
+          controller.refreshSession(request, response),
+        ).rejects.toBe(error);
+
+        expect(cookieService.clear)
+          .toHaveBeenCalledExactlyOnceWith(response);
+
+        expect(cookieService.rotate).not.toHaveBeenCalled();
+      },
+    );
+
+    it('should preserve the cookie on unexpected refresh errors', async () => {
+      const error = new Error('Network error');
+
+      refreshSession.mockRejectedValue(error);
+
+      await expect(
+        controller.refreshSession(request, response),
+      ).rejects.toBe(error);
+
+      expect(cookieService.clear).not.toHaveBeenCalled();
+      expect(cookieService.rotate).not.toHaveBeenCalled();
+    });
   });
 
-  it('should log out using the bearer token', async () => {
-    await controller.logout(authorization);
+  describe('logout', () => {
+    it('should revoke the session associated with the cookie', async () => {
+      refreshSession.mockResolvedValue(session);
 
-    expect(logout).toHaveBeenCalledExactlyOnceWith(accessToken);
+      await controller.logout(request, response);
+
+      expect(refreshSession)
+        .toHaveBeenCalledExactlyOnceWith(refreshToken);
+
+      expect(cookieService.assertSameSession)
+        .toHaveBeenCalledExactlyOnceWith(
+          accessToken,
+          cookiePayload,
+        );
+
+      expect(logout)
+        .toHaveBeenCalledExactlyOnceWith(accessToken);
+
+      expect(cookieService.clear)
+        .toHaveBeenCalledExactlyOnceWith(response);
+    });
+
+    it('should allow logout when the cookie is missing', async () => {
+      cookieService.read.mockReturnValue(null);
+
+      await controller.logout(request, response);
+
+      expect(refreshSession).not.toHaveBeenCalled();
+      expect(logout).not.toHaveBeenCalled();
+
+      expect(cookieService.clear)
+        .toHaveBeenCalledExactlyOnceWith(response);
+    });
+
+    it('should clear an already revoked session', async () => {
+      refreshSession.mockRejectedValue(
+        new AuthDomainError('SESSION_REVOKED'),
+      );
+
+      await expect(
+        controller.logout(request, response),
+      ).resolves.toBeUndefined();
+
+      expect(logout).not.toHaveBeenCalled();
+
+      expect(cookieService.clear)
+        .toHaveBeenCalledExactlyOnceWith(response);
+    });
+
+    it('should clear the local cookie if remote logout fails', async () => {
+      const error = new Error('Network error');
+
+      refreshSession.mockResolvedValue(session);
+      logout.mockRejectedValue(error);
+
+      await expect(
+        controller.logout(request, response),
+      ).rejects.toBe(error);
+
+      expect(cookieService.clear)
+        .toHaveBeenCalledExactlyOnceWith(response);
+    });
+
+    it('should not revoke a different session', async () => {
+      refreshSession.mockResolvedValue(session);
+
+      cookieService.assertSameSession.mockImplementation(
+        () => {
+          throw new UnauthorizedException(
+            'INVALID_ACCESS_TOKEN',
+          );
+        },
+      );
+
+      await expect(
+        controller.logout(request, response),
+      ).rejects.toThrow('INVALID_ACCESS_TOKEN');
+
+      expect(logout).not.toHaveBeenCalled();
+
+      expect(cookieService.clear)
+        .toHaveBeenCalledExactlyOnceWith(response);
+    });
   });
 
   it('should enroll an MFA factor', async () => {
@@ -187,22 +453,104 @@ describe('AuthController', () => {
     });
   });
 
-  it('should verify an MFA challenge', async () => {
-    const dto = {
-      factorId,
-      challengeId,
-      code: '012345',
-    };
+  describe('MFA verification', () => {
+    it('should verify MFA and rotate the matching cookie', async () => {
+      verifyMfa.mockResolvedValue(session);
 
-    verifyMfa.mockResolvedValue(session);
+      await expect(
+        controller.verifyMfa(
+          authorization,
+          mfaDto,
+          request,
+          response,
+        ),
+      ).resolves.toEqual(sessionResponse);
 
-    await expect(
-      controller.verifyMfa(authorization, dto),
-    ).resolves.toEqual(session);
+      expect(cookieService.assertSameSession)
+        .toHaveBeenCalledExactlyOnceWith(
+          accessToken,
+          cookiePayload,
+        );
 
-    expect(verifyMfa).toHaveBeenCalledExactlyOnceWith({
-      accessToken,
-      ...dto,
+      expect(verifyMfa).toHaveBeenCalledExactlyOnceWith({
+        accessToken,
+        ...mfaDto,
+      });
+
+      expect(cookieService.rotate)
+        .toHaveBeenCalledExactlyOnceWith(
+          response,
+          session,
+          cookiePayload,
+        );
+    });
+
+    it('should reject MFA verification without a cookie', async () => {
+      cookieService.read.mockReturnValue(null);
+
+      await expect(
+        controller.verifyMfa(
+          authorization,
+          mfaDto,
+          request,
+          response,
+        ),
+      ).rejects.toThrow('INVALID_REFRESH_TOKEN');
+
+      expect(verifyMfa).not.toHaveBeenCalled();
+      expect(cookieService.rotate).not.toHaveBeenCalled();
+    });
+
+    it('should reject MFA verification from another session', async () => {
+      cookieService.assertSameSession.mockImplementation(
+        () => {
+          throw new UnauthorizedException(
+            'INVALID_ACCESS_TOKEN',
+          );
+        },
+      );
+
+      await expect(
+        controller.verifyMfa(
+          authorization,
+          mfaDto,
+          request,
+          response,
+        ),
+      ).rejects.toThrow('INVALID_ACCESS_TOKEN');
+
+      expect(verifyMfa).not.toHaveBeenCalled();
+      expect(cookieService.rotate).not.toHaveBeenCalled();
+    });
+
+    it('should not rotate the cookie when verification fails', async () => {
+      const error = new AuthDomainError('INVALID_MFA_CODE');
+
+      verifyMfa.mockRejectedValue(error);
+
+      await expect(
+        controller.verifyMfa(
+          authorization,
+          mfaDto,
+          request,
+          response,
+        ),
+      ).rejects.toBe(error);
+
+      expect(cookieService.rotate).not.toHaveBeenCalled();
+    });
+
+    it('should reject MFA verification without authorization', async () => {
+      await expect(
+        controller.verifyMfa(
+          undefined,
+          mfaDto,
+          request,
+          response,
+        ),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+
+      expect(verifyMfa).not.toHaveBeenCalled();
     });
   });
 
@@ -214,25 +562,19 @@ describe('AuthController', () => {
     'Basic test-token',
     'Bearer token extra',
   ])('should reject invalid authorization: %s', async (header) => {
-    await expect(controller.logout(header)).rejects.toBeInstanceOf(
-      UnauthorizedException,
-    );
-
-    expect(logout).not.toHaveBeenCalled();
-  });
-
-  it('should accept a case-insensitive bearer scheme', async () => {
-    await controller.logout(`bearer ${accessToken}`);
-
-    expect(logout).toHaveBeenCalledExactlyOnceWith(accessToken);
-  });
-
-  it('should reject MFA enrollment without authorization', async () => {
     await expect(
-      controller.enrollMfa(undefined),
+      controller.enrollMfa(header),
     ).rejects.toBeInstanceOf(UnauthorizedException);
 
     expect(enrollMfa).not.toHaveBeenCalled();
+  });
+
+  it('should accept a case-insensitive bearer scheme', async () => {
+    await controller.enrollMfa(`bearer ${accessToken}`);
+
+    expect(enrollMfa).toHaveBeenCalledExactlyOnceWith({
+      accessToken,
+    });
   });
 
   it('should reject MFA challenge without authorization', async () => {
@@ -241,27 +583,5 @@ describe('AuthController', () => {
     ).rejects.toBeInstanceOf(UnauthorizedException);
 
     expect(challengeMfa).not.toHaveBeenCalled();
-  });
-
-  it('should reject MFA verification without authorization', async () => {
-    await expect(
-      controller.verifyMfa(undefined, {
-        factorId,
-        challengeId,
-        code: '123456',
-      }),
-    ).rejects.toBeInstanceOf(UnauthorizedException);
-
-    expect(verifyMfa).not.toHaveBeenCalled();
-  });
-
-  it('should propagate application errors', async () => {
-    const error = new Error('Authentication failed');
-
-    login.mockRejectedValueOnce(error);
-
-    await expect(
-      controller.login({ email, password }),
-    ).rejects.toBe(error);
   });
 });

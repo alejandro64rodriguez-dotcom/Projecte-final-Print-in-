@@ -84,13 +84,46 @@ describe('Auth DTOs', () => {
   });
 
   describe('LoginDto', () => {
-    it('should accept valid credentials', async () => {
+    it('should accept valid credentials without rememberMe', async () => {
       expect(
         await validateDto(LoginDto, {
           email,
           password,
         }),
       ).toHaveLength(0);
+    });
+
+    it.each([true, false])(
+      'should accept rememberMe with boolean value %s',
+      async (rememberMe) => {
+        expect(
+          await validateDto(LoginDto, {
+            email,
+            password,
+            rememberMe,
+          }),
+        ).toHaveLength(0);
+      },
+    );
+
+    it.each([
+      'true',
+      'false',
+      1,
+      0,
+      null,
+      {},
+      [],
+    ])('should reject an invalid rememberMe value: %j', async (rememberMe) => {
+      const errors = await validateDto(LoginDto, {
+        email,
+        password,
+        rememberMe,
+      });
+
+      expect(errors).not.toHaveLength(0);
+
+      expect(errors[0]?.property).toBe('rememberMe');
     });
 
     it.each([
@@ -110,6 +143,26 @@ describe('Auth DTOs', () => {
           email,
           password,
           role: 'admin',
+        }),
+      ).not.toHaveLength(0);
+    });
+
+    it('should reject a client-supplied refresh token', async () => {
+      expect(
+        await validateDto(LoginDto, {
+          email,
+          password,
+          refreshToken: 'unexpected-token',
+        }),
+      ).not.toHaveLength(0);
+    });
+
+    it('should reject a client-supplied session expiration', async () => {
+      expect(
+        await validateDto(LoginDto, {
+          email,
+          password,
+          rememberUntil: 1800000000000,
         }),
       ).not.toHaveLength(0);
     });

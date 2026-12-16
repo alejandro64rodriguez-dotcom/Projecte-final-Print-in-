@@ -6,6 +6,7 @@ import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
+import cookieParser from 'cookie-parser';
 
 import { AppModule } from '../src/app.module.js';
 import { SupabaseService } from '../src/infrastructure/supabase/supabase.service.js';
@@ -18,12 +19,16 @@ interface TestUser {
 
 interface TestSession {
   accessToken: string;
-  refreshToken: string;
   expiresAt: number;
+}
+
+interface AuthenticatedTestSession extends TestSession {
+  cookie: string;
 }
 
 function decodeBase32(secret: string): Buffer {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
   const normalized = secret
     .toUpperCase()
     .replace(/[\s=]/g, '');
@@ -70,11 +75,33 @@ function generateTotp(secret: string): string {
   return String(value % 1000000).padStart(6, '0');
 }
 
+function getSetCookie(headers: unknown): string {
+  if (
+    !Array.isArray(headers) ||
+    typeof headers[0] !== 'string'
+  ) {
+    throw new Error('Expected Set-Cookie header');
+  }
+
+  return headers[0];
+}
+
+function getCookiePair(setCookie: string): string {
+  const cookie = setCookie.split(';')[0];
+
+  if (!cookie) {
+    throw new Error('Expected cookie value');
+  }
+
+  return cookie;
+}
+
 describe.runIf(
   process.env.RUN_SUPABASE_AUTH_E2E === 'true',
 )('Auth Supabase integration', () => {
   let app: INestApplication;
   let supabaseService: SupabaseService;
+  let frontendOrigin: string;
 
   let adminClient: ReturnType<
     SupabaseService['createAdminClient']
@@ -86,6 +113,13 @@ describe.runIf(
   let mfaUser: TestUser;
 
   const createdUserIds: string[] = [];
+
+  function csrfHeaders() {
+    return {
+      Origin: frontendOrigin,
+      'X-CSRF-Protection': '1',
+    };
+  }
 
   async function createTestUser(
     prefix: string,
@@ -125,12 +159,15 @@ describe.runIf(
 
   async function loginUser(
     user: TestUser,
-  ): Promise<TestSession> {
+    rememberMe = false,
+  ): Promise<AuthenticatedTestSession> {
     const response = await request(app.getHttpServer())
       .post('/auth/login')
+      .set(csrfHeaders())
       .send({
         email: user.email,
         password: user.password,
+        rememberMe,
       });
 
     expect(response.status).toBe(200);
@@ -140,10 +177,20 @@ describe.runIf(
     ).toBe('string');
 
     expect(
-      typeof response.body.session?.refreshToken,
-    ).toBe('string');
+      response.body.session,
+    ).not.toHaveProperty('refreshToken');
 
-    return response.body.session as TestSession;
+    const session = response.body.session as TestSession;
+
+    const cookie = getCookiePair(
+      getSetCookie(response.headers['set-cookie']),
+    );
+
+    return {
+      accessToken: session.accessToken,
+      expiresAt: session.expiresAt,
+      cookie,
+    };
   }
 
   beforeAll(async () => {
@@ -172,6 +219,26 @@ describe.runIf(
         'Integration tests must run against printin-dev',
       );
     }
+
+    frontendOrigin = config.getOrThrow<string>(
+      'FRONTEND_URL',
+    );
+
+    app.use(
+      cookieParser(
+        config.getOrThrow<string>('AUTH_COOKIE_SECRET'),
+      ),
+    );
+
+    app.enableCors({
+      origin: frontendOrigin,
+      credentials: true,
+      allowedHeaders: [
+        'Content-Type',
+        'Authorization',
+        'X-CSRF-Protection',
+      ],
+    });
 
     app.useGlobalPipes(
       new ValidationPipe({
@@ -261,9 +328,10 @@ describe.runIf(
   });
 
   describe('Login and access tokens', () => {
-    it('should authenticate a verified user', async () => {
+    it('should authenticate a verified user without exposing the refresh token', async () => {
       const response = await request(app.getHttpServer())
         .post('/auth/login')
+        .set(csrfHeaders())
         .send({
           email: primaryUser.email,
           password: primaryUser.password,
@@ -284,14 +352,23 @@ describe.runIf(
       ).toBe('string');
 
       expect(
-        typeof response.body.session.refreshToken,
-      ).toBe('string');
+        response.body.session,
+      ).not.toHaveProperty('refreshToken');
 
       expect(
         response.body.session.expiresAt,
       ).toBeGreaterThan(
         Math.floor(Date.now() / 1000),
       );
+
+      const cookie = getSetCookie(
+        response.headers['set-cookie'],
+      );
+
+      expect(cookie.includes('HttpOnly')).toBe(true);
+      expect(cookie.includes('SameSite=Strict')).toBe(true);
+      expect(cookie.includes('Path=/auth')).toBe(true);
+      expect(cookie.includes('Max-Age=')).toBe(false);
     });
 
     it('should return a valid Supabase access token', async () => {
@@ -307,17 +384,43 @@ describe.runIf(
     });
 
     it('should reject a malformed access token', async () => {
-      const response = await request(app.getHttpServer())
-        .post('/auth/logout')
-        .set('Authorization', 'Bearer invalid-token');
-
-      expect(response.status).toBe(401);
+      await request(app.getHttpServer())
+        .post('/auth/mfa/enroll')
+        .set('Authorization', 'Bearer invalid-token')
+        .expect(401);
     });
 
     it('should reject requests without an access token', async () => {
       await request(app.getHttpServer())
-        .post('/auth/logout')
+        .post('/auth/mfa/enroll')
         .expect(401);
+    });
+
+    it('should issue a persistent cookie for regular users', async () => {
+      const response = await request(app.getHttpServer())
+        .post('/auth/login')
+        .set(csrfHeaders())
+        .send({
+          email: primaryUser.email,
+          password: primaryUser.password,
+          rememberMe: true,
+        })
+        .expect(200);
+
+      const cookie = getSetCookie(
+        response.headers['set-cookie'],
+      );
+
+      const maxAge = Number(
+        /Max-Age=(\d+)/i.exec(cookie)?.[1],
+      );
+
+      expect(maxAge).toBeGreaterThanOrEqual(2591998);
+      expect(maxAge).toBeLessThanOrEqual(2592000);
+
+      expect(
+        response.body.session,
+      ).not.toHaveProperty('refreshToken');
     });
   });
 
@@ -326,6 +429,7 @@ describe.runIf(
       for (let attempt = 1; attempt <= 5; attempt++) {
         const response = await request(app.getHttpServer())
           .post('/auth/login')
+          .set(csrfHeaders())
           .send({
             email: lockedUser.email,
             password: 'IncorrectPassword2026!',
@@ -359,6 +463,7 @@ describe.runIf(
 
       const response = await request(app.getHttpServer())
         .post('/auth/login')
+        .set(csrfHeaders())
         .send({
           email: lockedUser.email,
           password: lockedUser.password,
@@ -373,24 +478,28 @@ describe.runIf(
   });
 
   describe('Session lifecycle', () => {
-    it('should refresh an authenticated session', async () => {
+    it('should refresh an authenticated session using its cookie', async () => {
       const session = await loginUser(primaryUser);
 
       const response = await request(app.getHttpServer())
         .post('/auth/refresh')
-        .send({
-          refreshToken: session.refreshToken,
-        });
-
-      expect(response.status).toBe(200);
+        .set(csrfHeaders())
+        .set('Cookie', session.cookie)
+        .expect(200);
 
       expect(
         typeof response.body.accessToken,
       ).toBe('string');
 
+      expect(response.body).not.toHaveProperty(
+        'refreshToken',
+      );
+
       expect(
-        typeof response.body.refreshToken,
-      ).toBe('string');
+        response.body.expiresAt,
+      ).toBeGreaterThan(
+        Math.floor(Date.now() / 1000),
+      );
 
       const client = supabaseService.createAuthClient();
 
@@ -402,24 +511,80 @@ describe.runIf(
       expect(data.user?.id).toBe(primaryUser.id);
     });
 
-    it('should revoke the session refresh token after logout', async () => {
+    it('should rotate the refresh cookie successfully', async () => {
       const session = await loginUser(primaryUser);
-
-      await request(app.getHttpServer())
-        .post('/auth/logout')
-        .set(
-          'Authorization',
-          `Bearer ${session.accessToken}`,
-        )
-        .expect(204);
 
       const response = await request(app.getHttpServer())
         .post('/auth/refresh')
-        .send({
-          refreshToken: session.refreshToken,
-        });
+        .set(csrfHeaders())
+        .set('Cookie', session.cookie)
+        .expect(200);
 
-      expect(response.status).toBe(401);
+      const rotatedCookie = getCookiePair(
+        getSetCookie(response.headers['set-cookie']),
+      );
+
+      expect(rotatedCookie !== session.cookie).toBe(true);
+
+      await request(app.getHttpServer())
+        .post('/auth/refresh')
+        .set(csrfHeaders())
+        .set('Cookie', rotatedCookie)
+        .expect(200);
+    });
+
+    it('should reject refresh requests without a cookie', async () => {
+      await request(app.getHttpServer())
+        .post('/auth/refresh')
+        .set(csrfHeaders())
+        .expect(401);
+    });
+
+    it('should revoke the session refresh token after logout', async () => {
+      const session = await loginUser(primaryUser);
+
+      const response = await request(app.getHttpServer())
+        .post('/auth/logout')
+        .set(csrfHeaders())
+        .set('Cookie', session.cookie)
+        .expect(204);
+
+      const clearedCookie = getSetCookie(
+        response.headers['set-cookie'],
+      );
+
+      expect(
+        /^(?:__Secure-)?printin_refresh=;/.test(
+          clearedCookie,
+        ),
+      ).toBe(true);
+
+      expect(
+        clearedCookie.includes('Expires='),
+      ).toBe(true);
+
+      await request(app.getHttpServer())
+        .post('/auth/refresh')
+        .set(csrfHeaders())
+        .set('Cookie', session.cookie)
+        .expect(401);
+    });
+
+    it('should preserve other sessions when logging out', async () => {
+      const firstSession = await loginUser(primaryUser);
+      const secondSession = await loginUser(primaryUser);
+
+      await request(app.getHttpServer())
+        .post('/auth/logout')
+        .set(csrfHeaders())
+        .set('Cookie', firstSession.cookie)
+        .expect(204);
+
+      await request(app.getHttpServer())
+        .post('/auth/refresh')
+        .set(csrfHeaders())
+        .set('Cookie', secondSession.cookie)
+        .expect(200);
     });
   });
 
@@ -559,7 +724,7 @@ describe.runIf(
   });
 
   describe('Multi-factor authentication', () => {
-    it('should require MFA enrollment for administrators', async () => {
+    it('should require MFA enrollment and non-persistent cookies for administrators', async () => {
       const { error } = await adminClient
         .from('profiles')
         .update({
@@ -572,9 +737,11 @@ describe.runIf(
       try {
         const response = await request(app.getHttpServer())
           .post('/auth/login')
+          .set(csrfHeaders())
           .send({
             email: secondaryUser.email,
             password: secondaryUser.password,
+            rememberMe: true,
           });
 
         expect(response.status).toBe(200);
@@ -584,6 +751,18 @@ describe.runIf(
         expect(response.body.mfaRequirement).toBe(
           'enrollment_required',
         );
+
+        const cookie = getSetCookie(
+          response.headers['set-cookie'],
+        );
+
+        expect(
+          cookie.includes('Max-Age='),
+        ).toBe(false);
+
+        expect(
+          cookie.includes('Expires='),
+        ).toBe(false);
       } finally {
         const result = await adminClient
           .from('profiles')
@@ -608,17 +787,9 @@ describe.runIf(
 
       expect(enrollment.status).toBe(201);
 
-      expect(
-        typeof enrollment.body.factorId,
-      ).toBe('string');
-
-      expect(
-        typeof enrollment.body.secret,
-      ).toBe('string');
-
-      expect(
-        typeof enrollment.body.qrCode,
-      ).toBe('string');
+      expect(typeof enrollment.body.factorId).toBe('string');
+      expect(typeof enrollment.body.secret).toBe('string');
+      expect(typeof enrollment.body.qrCode).toBe('string');
 
       const factorId = enrollment.body.factorId;
 
@@ -643,7 +814,9 @@ describe.runIf(
         app.getHttpServer(),
       )
         .post('/auth/mfa/verify')
+        .set(csrfHeaders())
         .set('Authorization', authorization)
+        .set('Cookie', session.cookie)
         .send({
           factorId,
           challengeId: challenge.body.id,
@@ -656,8 +829,22 @@ describe.runIf(
         typeof verification.body.accessToken,
       ).toBe('string');
 
+      expect(
+        verification.body,
+      ).not.toHaveProperty('refreshToken');
+
       const verifiedSession =
         verification.body as TestSession;
+
+      const rotatedCookie = getCookiePair(
+        getSetCookie(
+          verification.headers['set-cookie'],
+        ),
+      );
+
+      expect(
+        rotatedCookie !== session.cookie,
+      ).toBe(true);
 
       const client =
         supabaseService.createAuthenticatedAuthClient(
@@ -672,11 +859,47 @@ describe.runIf(
       expect(error).toBeNull();
       expect(data?.currentLevel).toBe('aal2');
       expect(data?.nextLevel).toBe('aal2');
+
+      const refreshed = await request(
+        app.getHttpServer(),
+      )
+        .post('/auth/refresh')
+        .set(csrfHeaders())
+        .set('Cookie', rotatedCookie)
+        .expect(200);
+
+      expect(
+        refreshed.body,
+      ).not.toHaveProperty('refreshToken');
+
+      const refreshedAccessToken =
+        refreshed.body.accessToken as string;
+
+      const refreshedClient =
+        supabaseService.createAuthenticatedAuthClient(
+          refreshedAccessToken,
+        );
+
+      const refreshedAssurance =
+        await refreshedClient.auth.mfa.getAuthenticatorAssuranceLevel(
+          refreshedAccessToken,
+        );
+
+      expect(refreshedAssurance.error).toBeNull();
+
+      expect(
+        refreshedAssurance.data?.currentLevel,
+      ).toBe('aal2');
+
+      expect(
+        refreshedAssurance.data?.nextLevel,
+      ).toBe('aal2');
     }, 60000);
 
     it('should require MFA verification on subsequent logins', async () => {
       const response = await request(app.getHttpServer())
         .post('/auth/login')
+        .set(csrfHeaders())
         .send({
           email: mfaUser.email,
           password: mfaUser.password,
@@ -687,6 +910,109 @@ describe.runIf(
       expect(response.body.mfaRequirement).toBe(
         'verification_required',
       );
+
+      expect(
+        response.body.session,
+      ).not.toHaveProperty('refreshToken');
     });
   });
+
+  describe('Current session recovery', () => {
+    it('should restore the authenticated user after refreshing the session', async () => {
+      const session = await loginUser(primaryUser);
+
+      const refreshed = await request(app.getHttpServer())
+        .post('/auth/refresh')
+        .set(csrfHeaders())
+        .set('Cookie', session.cookie)
+        .expect(200);
+
+      const response = await request(app.getHttpServer())
+        .get('/auth/me')
+        .set(
+          'Authorization',
+          'Bearer ' + refreshed.body.accessToken,
+        )
+        .expect(200)
+        .expect('Cache-Control', 'no-store');
+
+      expect(response.body.user).toMatchObject({
+        id: primaryUser.id,
+        email: primaryUser.email,
+        role: 'user',
+        emailVerified: true,
+      });
+
+      expect(response.body.mfaRequirement).toBe('none');
+      expect(response.body.mfaFactors).toEqual([]);
+
+      expect(response.body).not.toHaveProperty('accessToken');
+      expect(response.body).not.toHaveProperty('refreshToken');
+    });
+
+    it('should restore the MFA enrollment requirement for administrators', async () => {
+      const { error } = await adminClient
+        .from('profiles')
+        .update({ role: 'admin' })
+        .eq('id', secondaryUser.id);
+
+      expect(error).toBeNull();
+
+      try {
+        const session = await loginUser(secondaryUser);
+
+        const response = await request(app.getHttpServer())
+          .get('/auth/me')
+          .set(
+            'Authorization',
+            'Bearer ' + session.accessToken,
+          )
+          .expect(200);
+
+        expect(response.body.user.role).toBe('admin');
+
+        expect(response.body.mfaRequirement).toBe(
+          'enrollment_required',
+        );
+
+        expect(response.body.mfaFactors).toEqual([]);
+      } finally {
+        const result = await adminClient
+          .from('profiles')
+          .update({ role: 'user' })
+          .eq('id', secondaryUser.id);
+
+        expect(result.error).toBeNull();
+      }
+    });
+
+    it('should restore available MFA factors for users pending verification', async () => {
+      const session = await loginUser(mfaUser);
+
+      const response = await request(app.getHttpServer())
+        .get('/auth/me')
+        .set(
+          'Authorization',
+          'Bearer ' + session.accessToken,
+        )
+        .expect(200);
+
+      expect(response.body.user.id).toBe(mfaUser.id);
+
+      expect(response.body.mfaRequirement).toBe(
+        'verification_required',
+      );
+
+      expect(response.body.mfaFactors).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: expect.any(String),
+            type: 'totp',
+            status: 'verified',
+          }),
+        ]),
+      );
+    });
+  });
+
 });

@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
 import { SupabaseModule } from '../../infrastructure/supabase/supabase.module.js';
 import { AUTH_TOKENS } from './auth.tokens.js';
 
@@ -18,6 +19,7 @@ import type {
   ChallengeMfaPort,
   VerifyMfaPort,
   MfaAssurancePort,
+  ListMfaFactorsPort,
 } from './application/ports/mfa-provider.port.js';
 
 import type { ProfileRepositoryPort } from './application/ports/profile-repository.port.js';
@@ -42,8 +44,13 @@ import { ResetPasswordUseCase } from './application/use-cases/reset-password.use
 import { EnrollMfaUseCase } from './application/use-cases/enroll-mfa.use-case.js';
 import { ChallengeMfaUseCase } from './application/use-cases/challenge-mfa.use-case.js';
 import { VerifyMfaUseCase } from './application/use-cases/verify-mfa.use-case.js';
+import { GetCurrentSessionUseCase } from './application/use-cases/get-current-session.use-case.js';
 
 import { AuthController } from './infrastructure/controllers/auth.controller.js';
+import { AuthSessionController } from './infrastructure/controllers/auth-session.controller.js';
+
+import { RefreshCookieService } from './infrastructure/services/refresh-cookie.service.js';
+import { CsrfGuard } from './infrastructure/guards/csrf.guard.js';
 
 import {
   AuthGuard,
@@ -52,9 +59,15 @@ import {
 } from './infrastructure/guards/auth.guards.js';
 
 @Module({
-  imports: [SupabaseModule],
+  imports: [
+    ConfigModule,
+    SupabaseModule,
+  ],
 
-  controllers: [AuthController],
+  controllers: [
+    AuthController,
+    AuthSessionController,
+  ],
 
   providers: [
     SupabaseRegistrationAdapter,
@@ -64,9 +77,12 @@ import {
     SupabaseProfileRepository,
     SupabaseLoginSecurityRepository,
 
+    RefreshCookieService,
+
     AuthGuard,
     RolesGuard,
     MfaGuard,
+    CsrfGuard,
 
     {
       provide: AUTH_TOKENS.REGISTRATION_PROVIDER,
@@ -171,6 +187,14 @@ import {
       provide: VerifyMfaUseCase,
       useFactory: (provider: VerifyMfaPort) =>
         new VerifyMfaUseCase(provider),
+      inject: [AUTH_TOKENS.MFA_PROVIDER],
+    },
+    {
+      provide: GetCurrentSessionUseCase,
+      useFactory: (
+        provider: MfaAssurancePort & ListMfaFactorsPort,
+      ) =>
+        new GetCurrentSessionUseCase(provider),
       inject: [AUTH_TOKENS.MFA_PROVIDER],
     },
   ],

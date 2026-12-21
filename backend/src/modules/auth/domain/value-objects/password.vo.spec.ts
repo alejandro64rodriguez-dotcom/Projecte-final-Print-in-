@@ -11,8 +11,8 @@ describe('Password', () => {
     expect(password.getValue()).toBe(value);
   });
 
-  it('should accept a password with exactly 15 characters', () => {
-    const value = 'Abcdefghijk1234';
+  it('should accept a password with exactly 8 characters', () => {
+    const value = 'Abcde123';
 
     expect(Password.create(value).getValue()).toBe(value);
   });
@@ -29,7 +29,7 @@ describe('Password', () => {
     expect(Password.create(value).getValue()).toBe(value);
   });
 
-  it.each(['', 'Abc123', 'Abcdefghij1234'])(
+  it.each(['', 'Abc123', 'Abcd123'])(
     'should reject short passwords',
     (value) => {
       expect(() => Password.create(value)).toThrow(AuthDomainError);

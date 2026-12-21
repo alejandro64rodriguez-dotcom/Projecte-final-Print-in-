@@ -33,6 +33,23 @@ describe('ResetPasswordUseCase', () => {
     });
   });
 
+  it('should accept a password with exactly 8 characters', async () => {
+    const password = 'Abcde123';
+
+    await useCase.execute({
+      ...validInput,
+      password,
+      confirmPassword: password,
+    });
+
+    expect(
+      authProvider.resetPassword,
+    ).toHaveBeenCalledExactlyOnceWith({
+      tokenHash: validInput.tokenHash,
+      password,
+    });
+  });
+
   it.each(['', '   ', '\t', '\n'])(
     'should reject an empty recovery token',
     async (tokenHash) => {
@@ -50,7 +67,7 @@ describe('ResetPasswordUseCase', () => {
   );
 
   it.each([
-    ['ShortPassword1', 'PASSWORD_TOO_SHORT'],
+    ['Abcd123', 'PASSWORD_TOO_SHORT'],
     ['printinpassword2026', 'PASSWORD_UPPERCASE_REQUIRED'],
     ['PRINTINPASSWORD2026', 'PASSWORD_LOWERCASE_REQUIRED'],
     ['PrintinPasswordSecure', 'PASSWORD_NUMBER_REQUIRED'],

@@ -1,0 +1,6 @@
+{
+  "submit": "Reenviar correo de confirmación",
+  "submitting": "Reenviando correo...",
+  "success": "Si procede, recibirás un nuevo correo de confirmación. Revisa tu bandeja de entrada.",
+  "error": "No se ha podido reenviar el correo. Inténtalo de nuevo más tarde."
+}

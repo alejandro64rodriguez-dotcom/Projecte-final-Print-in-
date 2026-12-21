@@ -1,7 +1,7 @@
 {
   "INVALID_EMAIL": "Introduce un correo electrónico válido.",
   "PASSWORD_REQUIRED": "Introduce tu contraseña.",
-  "PASSWORD_TOO_SHORT": "La contraseña debe tener al menos 15 caracteres.",
+  "PASSWORD_TOO_SHORT": "La contraseña debe tener al menos 8 caracteres.",
   "PASSWORD_UPPERCASE_REQUIRED": "La contraseña debe contener una mayúscula.",
   "PASSWORD_LOWERCASE_REQUIRED": "La contraseña debe contener una minúscula.",
   "PASSWORD_NUMBER_REQUIRED": "La contraseña debe contener un número.",

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { AxiosError, AxiosHeaders } from "axios";
-import { getAuthErrorMessage } from "./get-auth-error-message";
+
+import {
+  getAuthErrorMessage,
+  isEmailNotVerifiedError,
+} from "./get-auth-error-message";
+
 import messages from "../content/auth-errors.json";
 
 function createHttpError(
@@ -141,5 +146,69 @@ describe("getAuthErrorMessage", () => {
     expect(getAuthErrorMessage(error)).toBe(
       messages.UNKNOWN_ERROR,
     );
+  });
+});
+
+describe("isEmailNotVerifiedError", () => {
+  it("should identify an email not verified error", () => {
+    const error = createHttpError(403, {
+      code: "EMAIL_NOT_VERIFIED",
+    });
+
+    expect(isEmailNotVerifiedError(error)).toBe(true);
+  });
+
+  it("should identify the error returned as a message", () => {
+    const error = createHttpError(403, {
+      message: "EMAIL_NOT_VERIFIED",
+    });
+
+    expect(isEmailNotVerifiedError(error)).toBe(true);
+  });
+
+  it("should reject other authentication errors", () => {
+    const error = createHttpError(403, {
+      code: "MFA_REQUIRED",
+    });
+
+    expect(isEmailNotVerifiedError(error)).toBe(false);
+  });
+
+  it.each([400, 401, 500])(
+    "should reject an incorrect HTTP status: %s",
+    (status) => {
+      const error = createHttpError(status, {
+        code: "EMAIL_NOT_VERIFIED",
+      });
+
+      expect(isEmailNotVerifiedError(error)).toBe(false);
+    },
+  );
+
+  it("should reject errors without a response code", () => {
+    const error = createHttpError(403, {});
+
+    expect(isEmailNotVerifiedError(error)).toBe(false);
+  });
+
+  it("should reject network errors", () => {
+    const error = new AxiosError(
+      "Network Error",
+      "ERR_NETWORK",
+    );
+
+    expect(isEmailNotVerifiedError(error)).toBe(false);
+  });
+
+  it("should reject non-Axios errors", () => {
+    const error = new Error("EMAIL_NOT_VERIFIED");
+
+    expect(isEmailNotVerifiedError(error)).toBe(false);
+  });
+
+  it("should reject null response data", () => {
+    const error = createHttpError(403, null);
+
+    expect(isEmailNotVerifiedError(error)).toBe(false);
   });
 });

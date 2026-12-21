@@ -26,6 +26,23 @@ function getResponseCode(data: unknown): unknown {
   return undefined;
 }
 
+export function isEmailNotVerifiedError(
+  error: unknown,
+): boolean {
+  if (!axios.isAxiosError<unknown>(error)) {
+    return false;
+  }
+
+  if (error.response?.status !== 403) {
+    return false;
+  }
+
+  return (
+    getResponseCode(error.response.data) ===
+    "EMAIL_NOT_VERIFIED"
+  );
+}
+
 export function getAuthErrorMessage(error: unknown): string {
   if (!axios.isAxiosError<unknown>(error)) {
     return messages.UNKNOWN_ERROR;

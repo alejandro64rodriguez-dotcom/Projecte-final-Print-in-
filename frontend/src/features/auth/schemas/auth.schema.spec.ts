@@ -1,11 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ZodType } from "zod";
 
-import {
-  loginSchema,
-  registerSchema,
-} from "./auth.schema";
-
+import { loginSchema, registerSchema } from "./auth.schema";
 import content from "../content/auth-errors.json";
 
 const validLogin = {
@@ -22,12 +18,7 @@ const validRegister = {
   confirmPassword: "SecurePassword2026",
 };
 
-function expectValidationError(
-  schema: ZodType,
-  input: unknown,
-  field: string,
-  message: string,
-) {
+function expectValidationError(schema:ZodType, input:unknown, field:string, message:string){
   const result = schema.safeParse(input);
 
   expect(result.success).toBe(false);
@@ -48,9 +39,7 @@ function expectValidationError(
 
 describe("loginSchema", () => {
   it("should accept valid login credentials", () => {
-    expect(
-      loginSchema.safeParse(validLogin).success,
-    ).toBe(true);
+    expect(loginSchema.safeParse(validLogin).success).toBe(true);
   });
 
   it("should normalize the email", () => {
@@ -127,9 +116,7 @@ describe("loginSchema", () => {
 
 describe("registerSchema", () => {
   it("should accept valid registration data", () => {
-    expect(
-      registerSchema.safeParse(validRegister).success,
-    ).toBe(true);
+    expect(registerSchema.safeParse(validRegister).success).toBe(true);
   });
 
   it("should normalize names and email", () => {
@@ -187,21 +174,18 @@ describe("registerSchema", () => {
     ["password1234567", content.PASSWORD_UPPERCASE_REQUIRED],
     ["PASSWORD1234567", content.PASSWORD_LOWERCASE_REQUIRED],
     ["StrongPasswordABC", content.PASSWORD_NUMBER_REQUIRED],
-  ])(
-    "should reject invalid passwords",
-    (password, message) => {
-      expectValidationError(
-        registerSchema,
-        {
-          ...validRegister,
-          password,
-          confirmPassword: password,
-        },
-        "password",
-        message,
-      );
-    },
-  );
+  ])("should reject invalid passwords", (password, message) => {
+    expectValidationError(
+      registerSchema,
+      {
+        ...validRegister,
+        password,
+        confirmPassword: password,
+      },
+      "password",
+      message,
+    );
+  });
 
   it("should accept a password of exactly 8 characters", () => {
     const password = "Abcde123";

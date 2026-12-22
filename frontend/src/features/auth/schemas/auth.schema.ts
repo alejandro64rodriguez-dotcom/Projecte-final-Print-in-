@@ -59,10 +59,7 @@ export const registerSchema = z
 
     confirmPassword: requiredPasswordSchema,
   })
-  .refine(
-    (data) => data.password === data.confirmPassword,
-    {
-      error: content.PASSWORDS_DO_NOT_MATCH,
-      path: ["confirmPassword"],
-    },
-  );
+  .refine((data) => data.password === data.confirmPassword, {
+    error: content.PASSWORDS_DO_NOT_MATCH,
+    path: ["confirmPassword"],
+  });

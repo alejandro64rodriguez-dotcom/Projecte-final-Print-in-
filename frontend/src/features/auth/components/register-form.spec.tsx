@@ -1,30 +1,11 @@
 // @vitest-environment jsdom
 
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
-
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
-
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AxiosError } from "axios";
 
 import { RegisterForm } from "./register-form";
-
-import {
-  createRegistrationService,
-} from "../services/registration.service";
+import { createRegistrationService } from "../services/registration.service";
 
 import type { RegisterInput } from "../types/auth.types";
 
@@ -35,56 +16,34 @@ vi.mock("../services/registration.service", () => ({
   createRegistrationService: vi.fn(),
 }));
 
-const registerUser =
-  vi.fn<(input: RegisterInput) => Promise<void>>();
+const registerUser = vi.fn<(input: RegisterInput) => Promise<void>>();
 
-function fillRegistrationFields(
-  password = "SecurePassword2026",
-) {
-  fireEvent.change(
-    screen.getByLabelText(content.firstName),
-    {
-      target: { value: "  John  " },
-    },
-  );
+function fillRegistrationFields(password = "SecurePassword2026"){
+  fireEvent.change(screen.getByLabelText(content.firstName), {
+    target: { value: "  John  " },
+  });
 
-  fireEvent.change(
-    screen.getByLabelText(content.lastName),
-    {
-      target: { value: "  Doe  " },
-    },
-  );
+  fireEvent.change(screen.getByLabelText(content.lastName), {
+    target: { value: "  Doe  " },
+  });
 
-  fireEvent.change(
-    screen.getByLabelText(content.email),
-    {
-      target: { value: "USER@Example.COM" },
-    },
-  );
+  fireEvent.change(screen.getByLabelText(content.email), {
+    target: { value: "USER@Example.COM" },
+  });
 
-  fireEvent.change(
-    screen.getByLabelText(content.password, {
-      exact: true,
-    }),
-    {
-      target: { value: password },
-    },
-  );
+  fireEvent.change(screen.getByLabelText(content.password, { exact: true }), {
+    target: { value: password },
+  });
 
-  fireEvent.change(
-    screen.getByLabelText(content.confirmPassword),
-    {
-      target: { value: password },
-    },
-  );
+  fireEvent.change(screen.getByLabelText(content.confirmPassword), {
+    target: { value: password },
+  });
 }
 
-function submitForm() {
-  fireEvent.click(
-    screen.getByRole("button", {
-      name: content.submit,
-    }),
-  );
+function submitForm(){
+  fireEvent.click(screen.getByRole("button", {
+    name: content.submit,
+  }));
 }
 
 describe("RegisterForm", () => {
@@ -105,25 +64,11 @@ describe("RegisterForm", () => {
   it("should render all registration fields", () => {
     render(<RegisterForm />);
 
-    expect(
-      screen.getByLabelText(content.firstName),
-    ).toBeDefined();
-
-    expect(
-      screen.getByLabelText(content.lastName),
-    ).toBeDefined();
-
-    expect(
-      screen.getByLabelText(content.email),
-    ).toBeDefined();
-
-    expect(
-      screen.getByLabelText(content.password),
-    ).toBeDefined();
-
-    expect(
-      screen.getByLabelText(content.confirmPassword),
-    ).toBeDefined();
+    expect(screen.getByLabelText(content.firstName)).toBeDefined();
+    expect(screen.getByLabelText(content.lastName)).toBeDefined();
+    expect(screen.getByLabelText(content.email)).toBeDefined();
+    expect(screen.getByLabelText(content.password)).toBeDefined();
+    expect(screen.getByLabelText(content.confirmPassword)).toBeDefined();
   });
 
   it("should reject empty registration fields", async () => {
@@ -131,17 +76,9 @@ describe("RegisterForm", () => {
 
     submitForm();
 
-    expect(
-      await screen.findByText(errors.FIRST_NAME_REQUIRED),
-    ).toBeDefined();
-
-    expect(
-      await screen.findByText(errors.LAST_NAME_REQUIRED),
-    ).toBeDefined();
-
-    expect(
-      await screen.findByText(errors.INVALID_EMAIL),
-    ).toBeDefined();
+    expect(await screen.findByText(errors.FIRST_NAME_REQUIRED)).toBeDefined();
+    expect(await screen.findByText(errors.LAST_NAME_REQUIRED)).toBeDefined();
+    expect(await screen.findByText(errors.INVALID_EMAIL)).toBeDefined();
 
     expect(registerUser).not.toHaveBeenCalled();
   });
@@ -151,19 +88,13 @@ describe("RegisterForm", () => {
 
     fillRegistrationFields();
 
-    fireEvent.change(
-      screen.getByLabelText(content.email),
-      {
-        target: { value: "invalid-email" },
-      },
-    );
+    fireEvent.change(screen.getByLabelText(content.email), {
+      target: { value: "invalid-email" },
+    });
 
     submitForm();
 
-    expect(
-      await screen.findByText(errors.INVALID_EMAIL),
-    ).toBeDefined();
-
+    expect(await screen.findByText(errors.INVALID_EMAIL)).toBeDefined();
     expect(registerUser).not.toHaveBeenCalled();
   });
 
@@ -173,10 +104,7 @@ describe("RegisterForm", () => {
     fillRegistrationFields("Abcd123");
     submitForm();
 
-    expect(
-      await screen.findByText(errors.PASSWORD_TOO_SHORT),
-    ).toBeDefined();
-
+    expect(await screen.findByText(errors.PASSWORD_TOO_SHORT)).toBeDefined();
     expect(registerUser).not.toHaveBeenCalled();
   });
 
@@ -204,19 +132,13 @@ describe("RegisterForm", () => {
 
     fillRegistrationFields();
 
-    fireEvent.change(
-      screen.getByLabelText(content.confirmPassword),
-      {
-        target: { value: "DifferentPassword2026" },
-      },
-    );
+    fireEvent.change(screen.getByLabelText(content.confirmPassword), {
+      target: { value: "DifferentPassword2026" },
+    });
 
     submitForm();
 
-    expect(
-      await screen.findByText(errors.PASSWORDS_DO_NOT_MATCH),
-    ).toBeDefined();
-
+    expect(await screen.findByText(errors.PASSWORDS_DO_NOT_MATCH)).toBeDefined();
     expect(registerUser).not.toHaveBeenCalled();
   });
 
@@ -243,15 +165,11 @@ describe("RegisterForm", () => {
     fillRegistrationFields();
     submitForm();
 
-    expect(
-      await screen.findByText(content.success),
-    ).toBeDefined();
+    expect(await screen.findByText(content.success)).toBeDefined();
 
-    expect(
-      screen.queryByRole("button", {
-        name: content.submit,
-      }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", {
+      name: content.submit,
+    })).toBeNull();
   });
 
   it("should display a registration error", async () => {
@@ -264,65 +182,38 @@ describe("RegisterForm", () => {
     fillRegistrationFields();
     submitForm();
 
-    expect(
-      await screen.findByText(errors.NETWORK_ERROR),
-    ).toBeDefined();
+    expect(await screen.findByText(errors.NETWORK_ERROR)).toBeDefined();
   });
 
   it("should hide both passwords by default", () => {
     render(<RegisterForm />);
 
-    const password = screen.getByLabelText(
-      content.password,
-      { exact: true },
-    );
-
-    const confirmation = screen.getByLabelText(
-      content.confirmPassword,
-    );
+    const password = screen.getByLabelText(content.password, { exact: true });
+    const confirmation = screen.getByLabelText(content.confirmPassword);
 
     expect(password.getAttribute("type")).toBe("password");
-
-    expect(
-      confirmation.getAttribute("type"),
-    ).toBe("password");
+    expect(confirmation.getAttribute("type")).toBe("password");
   });
 
   it("should toggle both passwords visibility", () => {
     render(<RegisterForm />);
 
-    const password = screen.getByLabelText(
-      content.password,
-      { exact: true },
-    );
+    const password = screen.getByLabelText(content.password, { exact: true });
+    const confirmation = screen.getByLabelText(content.confirmPassword);
 
-    const confirmation = screen.getByLabelText(
-      content.confirmPassword,
-    );
-
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: content.showPasswords,
-      }),
-    );
+    fireEvent.click(screen.getByRole("button", {
+      name: content.showPasswords,
+    }));
 
     expect(password.getAttribute("type")).toBe("text");
+    expect(confirmation.getAttribute("type")).toBe("text");
 
-    expect(
-      confirmation.getAttribute("type"),
-    ).toBe("text");
-
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: content.hidePasswords,
-      }),
-    );
+    fireEvent.click(screen.getByRole("button", {
+      name: content.hidePasswords,
+    }));
 
     expect(password.getAttribute("type")).toBe("password");
-
-    expect(
-      confirmation.getAttribute("type"),
-    ).toBe("password");
+    expect(confirmation.getAttribute("type")).toBe("password");
   });
 
   it("should disable submission while registration is pending", async () => {
@@ -351,8 +242,6 @@ describe("RegisterForm", () => {
       resolveRegistration();
     });
 
-    expect(
-      await screen.findByText(content.success),
-    ).toBeDefined();
+    expect(await screen.findByText(content.success)).toBeDefined();
   });
 });

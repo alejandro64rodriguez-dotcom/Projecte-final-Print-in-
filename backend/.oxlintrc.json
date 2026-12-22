@@ -2,9 +2,18 @@
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "rules": {
     "typescript/no-explicit-any": "off",
-    "typescript/no-floating-promises": "error"
+    "typescript/no-floating-promises": "error",
+    "typescript/unbound-method": "warn"
   },
-  "env": {
-    "node": true
-  }
+  "env": {"node": true},
+  "overrides": [
+    {
+      "files": ["**/*.spec.ts", "**/*.e2e-spec.ts"],
+      "rules": {"typescript/unbound-method": "off"}
+    },
+    {
+      "files": ["src/infrastructure/supabase/database.types.ts"],
+      "rules": {"typescript/no-redundant-type-constituents": "off"}
+    }
+  ]
 }

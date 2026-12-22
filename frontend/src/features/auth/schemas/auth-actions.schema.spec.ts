@@ -27,12 +27,7 @@ const validMfa = {
   code: "012345",
 };
 
-function expectValidationError(
-  schema: ZodType,
-  input: unknown,
-  field: string,
-  message: string,
-) {
+function expectValidationError(schema:ZodType, input:unknown, field:string, message:string){
   const result = schema.safeParse(input);
 
   expect(result.success).toBe(false);
@@ -60,17 +55,14 @@ describe("verifyEmailSchema", () => {
     ).toBe(true);
   });
 
-  it.each(["", "   "])(
-    "should reject an empty verification token",
-    (tokenHash) => {
-      expectValidationError(
-        verifyEmailSchema,
-        { tokenHash },
-        "tokenHash",
-        content.INVALID_VERIFICATION_TOKEN,
-      );
-    },
-  );
+  it.each(["", "   "])("should reject an empty verification token", (tokenHash) => {
+    expectValidationError(
+      verifyEmailSchema,
+      { tokenHash },
+      "tokenHash",
+      content.INVALID_VERIFICATION_TOKEN,
+    );
+  });
 });
 
 describe("resendVerificationEmailSchema", () => {
@@ -113,9 +105,7 @@ describe("forgotPasswordSchema", () => {
 
 describe("resetPasswordSchema", () => {
   it("should accept valid reset data", () => {
-    expect(
-      resetPasswordSchema.safeParse(validReset).success,
-    ).toBe(true);
+    expect(resetPasswordSchema.safeParse(validReset).success).toBe(true);
   });
 
   it("should accept a password with exactly 8 characters", () => {
@@ -142,16 +132,21 @@ describe("resetPasswordSchema", () => {
     );
   });
 
-  it("should enforce the password policy", () => {
+  it.each([
+    ["Abcd123", content.PASSWORD_TOO_SHORT],
+    ["password1234567", content.PASSWORD_UPPERCASE_REQUIRED],
+    ["PASSWORD1234567", content.PASSWORD_LOWERCASE_REQUIRED],
+    ["StrongPasswordABC", content.PASSWORD_NUMBER_REQUIRED],
+  ])("should enforce the password policy", (password, message) => {
     expectValidationError(
       resetPasswordSchema,
       {
         ...validReset,
-        password: "Abcd123",
-        confirmPassword: "Abcd123",
+        password,
+        confirmPassword: password,
       },
       "password",
-      content.PASSWORD_TOO_SHORT,
+      message,
     );
   });
 
@@ -214,9 +209,7 @@ describe("challengeMfaSchema", () => {
 
 describe("verifyMfaSchema", () => {
   it("should accept valid MFA verification data", () => {
-    expect(
-      verifyMfaSchema.safeParse(validMfa).success,
-    ).toBe(true);
+    expect(verifyMfaSchema.safeParse(validMfa).success).toBe(true);
   });
 
   it("should preserve leading zeros in the MFA code", () => {
@@ -256,18 +249,15 @@ describe("verifyMfaSchema", () => {
     "ABC123",
     "12 345",
     123456,
-  ])(
-    "should reject an invalid MFA code",
-    (code) => {
-      expectValidationError(
-        verifyMfaSchema,
-        {
-          ...validMfa,
-          code,
-        },
-        "code",
-        content.INVALID_MFA_CODE,
-      );
-    },
-  );
+  ])("should reject an invalid MFA code", (code) => {
+    expectValidationError(
+      verifyMfaSchema,
+      {
+        ...validMfa,
+        code,
+      },
+      "code",
+      content.INVALID_MFA_CODE,
+    );
+  });
 });

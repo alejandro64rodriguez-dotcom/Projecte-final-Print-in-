@@ -1,0 +1,9 @@
+{
+  "email": "Correo electrónico",
+  "password": "Contraseña",
+  "rememberMe": "Mantener sesión abierta",
+  "showPassword": "Mostrar contraseña",
+  "hidePassword": "Ocultar contraseña",
+  "submit": "Iniciar sesión",
+  "submitting": "Iniciando sesión..."
+}

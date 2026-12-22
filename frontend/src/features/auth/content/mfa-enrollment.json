@@ -1,0 +1,7 @@
+{
+  "instructions": "Escanea este código QR con tu aplicación de autenticación.",
+  "qrAlt": "Código QR de configuración MFA",
+  "qrUnavailable": "No se puede mostrar el código QR. Utiliza la clave de configuración manual.",
+  "manualSetup": "Si no puedes escanear el código QR, introduce esta clave manualmente:",
+  "securityWarning": "No compartas este código QR ni la clave secreta con nadie."
+}

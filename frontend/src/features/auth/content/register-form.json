@@ -1,0 +1,12 @@
+{
+  "firstName": "Nombre",
+  "lastName": "Apellidos",
+  "email": "Correo electrónico",
+  "password": "Contraseña",
+  "confirmPassword": "Confirmar contraseña",
+  "showPasswords": "Mostrar contraseñas",
+  "hidePasswords": "Ocultar contraseñas",
+  "submit": "Crear cuenta",
+  "submitting": "Creando cuenta...",
+  "success": "Registro recibido. Revisa tu correo electrónico para confirmar tu cuenta."
+}

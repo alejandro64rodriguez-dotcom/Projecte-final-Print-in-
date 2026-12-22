@@ -1,0 +1,12 @@
+{
+  "trigger": "Acceder",
+  "loginTitle": "Iniciar sesión",
+  "registerTitle": "Crear una cuenta",
+  "mfaTitle": "Verificación en dos pasos",
+  "mfaTrigger": "Completar verificación",
+  "mfaRequired": "Debes completar la autenticación multifactor.",
+  "switchToRegister": "¿No tienes cuenta? Regístrate",
+  "switchToLogin": "¿Ya tienes cuenta? Inicia sesión",
+  "close": "Cerrar",
+  "description": "Ventana de autenticación de Printin."
+}

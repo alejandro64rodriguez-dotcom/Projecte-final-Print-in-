@@ -1,0 +1,7 @@
+{
+  "loading": "Comprobando sesión...",
+  "anonymous": "Debes iniciar sesión.",
+  "mfaRequired": "Debes completar la autenticación multifactor.",
+  "error": "No se ha podido comprobar tu sesión.",
+  "forbidden": "No tienes permisos para acceder."
+}

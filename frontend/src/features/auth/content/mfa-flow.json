@@ -1,0 +1,6 @@
+{
+  "enrollmentInstructions": "Configura la autenticación en dos pasos para proteger tu cuenta.",
+  "startEnrollment": "Configurar autenticación",
+  "enrolling": "Configurando...",
+  "retryEnrollment": "Volver a intentar",
+  "factorNotFound": "No se ha encontrado un método de autenticación verificado. Cierra sesión y vuelve a iniciar sesión." }
